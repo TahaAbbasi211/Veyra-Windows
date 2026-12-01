@@ -1,0 +1,17 @@
+node_modules/
+dist/
+release/
+resources/bin/*.exe
+resources/bin/*.dll
+resources/bin/*.dat
+resources/bin/versions.json
+veyra-store.json
+backups/
+runtime/
+*.log
+*.tmp
+*.jks
+*.pem
+*.key
+.DS_Store
+Thumbs.db

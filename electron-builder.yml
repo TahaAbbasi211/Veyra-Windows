@@ -1,0 +1,43 @@
+appId: com.veyra.vpn.windows
+productName: Veyra
+copyright: Copyright © 2026 Veyra Community
+directories:
+  output: release
+  buildResources: build
+electronLanguages:
+  - en-US
+  - fa
+files:
+  - dist/**/*
+  - package.json
+  - LICENSE
+  - NOTICE.md
+extraResources:
+  - from: resources/bin
+    to: bin
+    filter:
+      - "**/*"
+  - from: resources/icons
+    to: icons
+    filter:
+      - "**/*"
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+  icon: build/icon.ico
+  requestedExecutionLevel: asInvoker
+  signAndEditExecutable: false
+nsis:
+  artifactName: "Veyra-${version}-win-${arch}-setup.${ext}"
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Veyra
+portable:
+  artifactName: "Veyra-${version}-win-${arch}-portable.${ext}"

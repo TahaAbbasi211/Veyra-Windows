@@ -1,0 +1,133 @@
+@font-face {
+  font-family: 'Inter';
+  src: url('../assets/fonts/inter_regular.ttf') format('truetype');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Inter';
+  src: url('../assets/fonts/inter_medium.ttf') format('truetype');
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Inter';
+  src: url('../assets/fonts/inter_semibold.ttf') format('truetype');
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Inter';
+  src: url('../assets/fonts/inter_bold.ttf') format('truetype');
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Vazirmatn';
+  src: url('../assets/fonts/vazirmatn_regular.ttf') format('truetype');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Vazirmatn';
+  src: url('../assets/fonts/vazirmatn_medium.ttf') format('truetype');
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Vazirmatn';
+  src: url('../assets/fonts/vazirmatn_semibold.ttf') format('truetype');
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Vazirmatn';
+  src: url('../assets/fonts/vazirmatn_bold.ttf') format('truetype');
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --accent-idle: #2474FF;
+  --accent-idle-deep: #1A5FE0;
+  --accent-connected: #158E72;
+
+  --canvas: #EAF0F8;
+  --canvas-elevated: #EEF3FA;
+  --surface-raised: #EEF3FA;
+  --surface-raised-top: #F4F8FE;
+  --surface-raised-bottom: #EAF0F9;
+  --surface-inset: #E2E9F5;
+  --shadow-light: rgba(255, 255, 255, 0.92);
+  --shadow-dark: rgba(181, 196, 220, 0.62);
+  --rim-highlight: rgba(255, 255, 255, 0.80);
+  --card-border: rgba(156, 176, 206, 0.20);
+
+  --text-primary: #0F1A30;
+  --text-secondary: #56657F;
+  --text-muted: #8494AF;
+
+  --success: #158E72;
+  --success-soft: #D6F0E8;
+  --warning: #B7791F;
+  --warning-soft: #FBF0DA;
+  --danger: #D13B3B;
+  --danger-soft: #FDE4E4;
+  --disconnected-red: #C93B3B;
+
+  --globe-dot: #7286A6;
+  --globe-sphere-0: #FFFFFF;
+  --globe-sphere-1: #F6F9FE;
+  --globe-sphere-2: #E6EEF8;
+  --globe-sphere-3: #D0DCEC;
+  --globe-limb: rgba(108, 134, 176, 0.16);
+  --globe-label: #1A5FE0;
+
+  --font-sans: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
+}
+
+[data-theme='dark'] {
+  --canvas: #141B29;
+  --canvas-elevated: #1A2234;
+  --surface-raised: #1A2234;
+  --surface-raised-top: #1E273B;
+  --surface-raised-bottom: #171E2E;
+  --surface-inset: #111724;
+  --shadow-light: rgba(40, 52, 78, 0.65);
+  --shadow-dark: rgba(9, 13, 20, 0.85);
+  --rim-highlight: rgba(255, 255, 255, 0.085);
+  --card-border: rgba(255, 255, 255, 0.08);
+
+  --text-primary: #ECF1FA;
+  --text-secondary: #95A5C2;
+  --text-muted: #637390;
+
+  --success: #158E72;
+  --success-soft: rgba(21, 142, 114, 0.16);
+  --warning: #F5B860;
+  --warning-soft: #2A2113;
+  --danger: #FF6B7A;
+  --danger-soft: #32151B;
+  --disconnected-red: #FF6B7A;
+
+  --globe-dot: #8AA1C4;
+  --globe-sphere-0: #283751;
+  --globe-sphere-1: #1E2A40;
+  --globe-sphere-2: #151E30;
+  --globe-sphere-3: #0E1524;
+  --globe-limb: rgba(6, 10, 18, 0.27);
+  --globe-label: #AEC4E8;
+}
+
+[dir='rtl'] {
+  --font-sans: 'Vazirmatn', 'Inter', 'Segoe UI', sans-serif;
+}

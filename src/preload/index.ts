@@ -1,0 +1,109 @@
+import { contextBridge, ipcRenderer } from 'electron';
+import type {
+  AppPreferences,
+  AppStateSnapshot,
+  CoreDownloadProgress,
+  CoreLogLine,
+  CoreVersions,
+  ImportSummary,
+  WindowsProcessInfo,
+} from '@shared/types';
+
+export interface VeyraBridge {
+  getSnapshot: () => Promise<AppStateSnapshot>;
+  connect: (serverId?: string | null) => Promise<void>;
+  disconnect: () => Promise<void>;
+  selectServer: (serverId: string | null, isAuto: boolean) => Promise<void>;
+  updatePreferences: (patch: Partial<AppPreferences>, reconnect?: boolean) => Promise<void>;
+  importSubscription: (url: string) => Promise<{ ok: boolean; count: number; error?: string }>;
+  refreshAllSubscriptions: () => Promise<{ refreshed: number }>;
+  removeSubscription: (subId?: string) => Promise<void>;
+  addFromText: (rawText: string, fileName?: string) => Promise<ImportSummary>;
+  saveManualServer: (rawLink: string, editId?: string | null) => Promise<void>;
+  renameServer: (id: string, newName: string) => Promise<void>;
+  deleteServer: (id: string) => Promise<void>;
+  sortServersByLatency: () => Promise<void>;
+  deduplicateServers: () => Promise<{ removed: number }>;
+  pruneUnreachableServers: () => Promise<{ removed: number }>;
+  testTcpAll: () => Promise<void>;
+  testRealDelayAll: () => Promise<void>;
+  clearLogs: () => Promise<void>;
+  clearCoreLogs: () => Promise<void>;
+  pickConfigFile: () => Promise<{ fileName: string; content: string } | null>;
+  pickWindowsApp: () => Promise<string | null>;
+  listWindowsApps: () => Promise<WindowsProcessInfo[]>;
+  relaunchAsAdmin: () => Promise<boolean>;
+  checkCoreUpdates: () => Promise<{ xray: string; singBox: string }>;
+  downloadCores: () => Promise<CoreVersions>;
+  clipboardRead: () => Promise<string>;
+  clipboardWrite: (text: string) => Promise<void>;
+  openExternal: (url: string) => Promise<void>;
+  openBinFolder: () => Promise<string>;
+  windowMinimize: () => Promise<void>;
+  windowMaximizeToggle: () => Promise<void>;
+  windowHideToTray: () => Promise<void>;
+  windowClose: () => Promise<void>;
+  onSnapshot: (cb: (snapshot: AppStateSnapshot) => void) => () => void;
+  onCoreLogs: (cb: (logs: CoreLogLine[]) => void) => () => void;
+  onCoreDownloadProgress: (cb: (p: CoreDownloadProgress) => void) => () => void;
+  onRefreshRequested: (cb: () => void) => () => void;
+}
+
+const api: VeyraBridge = {
+  getSnapshot: () => ipcRenderer.invoke('veyra:getSnapshot'),
+  connect: (serverId) => ipcRenderer.invoke('veyra:connect', serverId),
+  disconnect: () => ipcRenderer.invoke('veyra:disconnect'),
+  selectServer: (serverId, isAuto) => ipcRenderer.invoke('veyra:selectServer', serverId, isAuto),
+  updatePreferences: (patch, reconnect = false) =>
+    ipcRenderer.invoke('veyra:updatePreferences', patch, reconnect),
+  importSubscription: (url) => ipcRenderer.invoke('veyra:importSubscription', url),
+  refreshAllSubscriptions: () => ipcRenderer.invoke('veyra:refreshAllSubscriptions'),
+  removeSubscription: (subId) => ipcRenderer.invoke('veyra:removeSubscription', subId),
+  addFromText: (rawText, fileName) => ipcRenderer.invoke('veyra:addFromText', rawText, fileName),
+  saveManualServer: (rawLink, editId) => ipcRenderer.invoke('veyra:saveManualServer', rawLink, editId),
+  renameServer: (id, newName) => ipcRenderer.invoke('veyra:renameServer', id, newName),
+  deleteServer: (id) => ipcRenderer.invoke('veyra:deleteServer', id),
+  sortServersByLatency: () => ipcRenderer.invoke('veyra:sortServersByLatency'),
+  deduplicateServers: () => ipcRenderer.invoke('veyra:deduplicateServers'),
+  pruneUnreachableServers: () => ipcRenderer.invoke('veyra:pruneUnreachableServers'),
+  testTcpAll: () => ipcRenderer.invoke('veyra:testTcpAll'),
+  testRealDelayAll: () => ipcRenderer.invoke('veyra:testRealDelayAll'),
+  clearLogs: () => ipcRenderer.invoke('veyra:clearLogs'),
+  clearCoreLogs: () => ipcRenderer.invoke('veyra:clearCoreLogs'),
+  pickConfigFile: () => ipcRenderer.invoke('veyra:pickConfigFile'),
+  pickWindowsApp: () => ipcRenderer.invoke('veyra:pickWindowsApp'),
+  listWindowsApps: () => ipcRenderer.invoke('veyra:listWindowsApps'),
+  relaunchAsAdmin: () => ipcRenderer.invoke('veyra:relaunchAsAdmin'),
+  checkCoreUpdates: () => ipcRenderer.invoke('veyra:checkCoreUpdates'),
+  downloadCores: () => ipcRenderer.invoke('veyra:downloadCores'),
+  clipboardRead: () => ipcRenderer.invoke('veyra:clipboardRead'),
+  clipboardWrite: (text) => ipcRenderer.invoke('veyra:clipboardWrite', text),
+  openExternal: (url) => ipcRenderer.invoke('veyra:openExternal', url),
+  openBinFolder: () => ipcRenderer.invoke('veyra:openBinFolder'),
+  windowMinimize: () => ipcRenderer.invoke('veyra:windowMinimize'),
+  windowMaximizeToggle: () => ipcRenderer.invoke('veyra:windowMaximizeToggle'),
+  windowHideToTray: () => ipcRenderer.invoke('veyra:windowHideToTray'),
+  windowClose: () => ipcRenderer.invoke('veyra:windowClose'),
+  onSnapshot: (cb) => {
+    const fn = (_e: unknown, s: AppStateSnapshot) => cb(s);
+    ipcRenderer.on('veyra:snapshot', fn);
+    return () => ipcRenderer.removeListener('veyra:snapshot', fn);
+  },
+  onCoreLogs: (cb) => {
+    const fn = (_e: unknown, l: CoreLogLine[]) => cb(l);
+    ipcRenderer.on('veyra:coreLogs', fn);
+    return () => ipcRenderer.removeListener('veyra:coreLogs', fn);
+  },
+  onCoreDownloadProgress: (cb) => {
+    const fn = (_e: unknown, p: CoreDownloadProgress) => cb(p);
+    ipcRenderer.on('veyra:coreDownloadProgress', fn);
+    return () => ipcRenderer.removeListener('veyra:coreDownloadProgress', fn);
+  },
+  onRefreshRequested: (cb) => {
+    const fn = () => cb();
+    ipcRenderer.on('veyra:refreshRequested', fn);
+    return () => ipcRenderer.removeListener('veyra:refreshRequested', fn);
+  },
+};
+
+contextBridge.exposeInMainWorld('veyra', api);

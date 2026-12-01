@@ -1,0 +1,40 @@
+{
+  "name": "veyra-windows",
+  "productName": "Veyra",
+  "version": "1.0.0",
+  "license": "MPL-2.0",
+  "description": "Veyra VPN for Windows — Private community Xray-core & sing-box client with Wintun TUN Mode",
+  "author": "Veyra Community",
+  "main": "dist/main/index.js",
+  "scripts": {
+    "fetch-cores": "node scripts/fetch-cores.mjs",
+    "generate-icons": "node scripts/generate-icons.mjs",
+    "build:main": "node scripts/build-main.mjs",
+    "build:renderer": "vite build",
+    "build": "node scripts/build-main.mjs && vite build",
+    "dev:renderer": "vite --port 5173",
+    "start": "node scripts/build-main.mjs && vite build && electron .",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.node.json",
+    "test": "vitest run",
+    "pack": "node scripts/build-main.mjs && vite build && electron-builder --win --dir",
+    "dist": "node scripts/build-main.mjs && vite build && electron-builder --win"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "@types/qrcode": "^1.5.5",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@vitejs/plugin-react": "^4.5.0",
+    "electron": "^36.2.0",
+    "electron-builder": "^26.0.12",
+    "esbuild": "^0.25.4",
+    "pngjs": "^7.0.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5",
+    "vitest": "^3.1.4",
+    "lucide-react": "^0.511.0",
+    "qrcode": "^1.5.4"
+  }
+}

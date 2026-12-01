@@ -1,0 +1,609 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import net from 'node:net';
+import http from 'node:http';
+import { spawn, execFile, type ChildProcess } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import { SecretRedactor } from '@shared/secretRedactor';
+import {
+  bestServer,
+  type CoreLogLine,
+  type LogEntry,
+  type LogEvent,
+  type Server,
+  type VpnConnection,
+  type VpnErrorCategory,
+} from '@shared/types';
+import { buildXrayConfig } from './xrayConfigBuilder';
+import { buildSingBoxTunConfig } from './singBoxConfigBuilder';
+import { PacServer } from '../windows/pacServer';
+import { applyWindowsProxy, clearWindowsProxy, readWindowsProxySnapshot, restoreWindowsProxySnapshot, type WindowsProxySnapshot } from '../windows/systemProxy';
+import { createIdempotentRunner, runProxyCleanup } from './cleanupRunner';
+import type { VeyraStore } from '../store';
+
+export class CoreManager extends EventEmitter {
+  private readonly store: VeyraStore;
+  private readonly userDataDir: string;
+  private readonly packagedResourcesPath: string;
+  private readonly appPath: string;
+  private readonly pacServer = new PacServer();
+
+  private xrayProc: ChildProcess | null = null;
+  private singBoxProc: ChildProcess | null = null;
+  private statsInterval: NodeJS.Timeout | null = null;
+  private clashStreamReq: http.ClientRequest | null = null;
+  private watchdogTimer: NodeJS.Timeout | null = null;
+
+  private prevDownBytes = 0;
+  private prevUpBytes = 0;
+  private lastStatsAt = 0;
+  private isAdmin = false;
+  private logSeq = 1;
+  private coreLogSeq = 1;
+  private logs: LogEntry[] = [];
+  private coreLogs: CoreLogLine[] = [];
+  private readonly cleanupOnce = createIdempotentRunner((reason: string) => this.doCleanup(reason));
+  private intentionalStop = false;
+
+  private connection: VpnConnection = {
+    phase: 'DISCONNECTED',
+    server: null,
+    connectedAtMillis: null,
+    downloadBytesPerSecond: 0,
+    uploadBytesPerSecond: 0,
+    sessionBytes: 0,
+    tunActive: false,
+    systemProxyActive: false,
+    activeCore: null,
+    errorMessage: null,
+    errorCategory: 'OTHER',
+  };
+
+  constructor(options: {
+    store: VeyraStore;
+    userDataDir: string;
+    packagedResourcesPath: string;
+    appPath: string;
+  }) {
+    super();
+    this.store = options.store;
+    this.userDataDir = options.userDataDir;
+    this.packagedResourcesPath = options.packagedResourcesPath;
+    this.appPath = options.appPath;
+  }
+
+  setAdminStatus(admin: boolean): void {
+    this.isAdmin = admin;
+  }
+
+  getConnection(): VpnConnection {
+    return this.connection;
+  }
+
+  getLogs(): LogEntry[] {
+    return this.logs;
+  }
+
+  getCoreLogs(): CoreLogLine[] {
+    return this.coreLogs;
+  }
+
+  clearLogs(): void {
+    this.logs = [];
+    this.emit('logs', this.logs);
+  }
+
+  clearCoreLogs(): void {
+    this.coreLogs = [];
+    this.emit('coreLogs', this.coreLogs);
+  }
+
+  addEventLog(event: LogEvent, serverName?: string | null, detail?: string | null): void {
+    const entry: LogEntry = {
+      id: this.logSeq++,
+      timestampMillis: Date.now(),
+      event,
+      serverName: serverName ?? null,
+      detail: detail ? SecretRedactor.redact(detail) : null,
+    };
+    this.logs = [entry, ...this.logs].slice(0, 200);
+    this.emit('logs', this.logs);
+  }
+
+  appendCoreLog(source: 'xray' | 'sing-box' | 'veyra', level: 'info' | 'warning' | 'error', raw: string): void {
+    const lines = raw
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (lines.length === 0) return;
+
+    for (const line of lines) {
+      const clean = SecretRedactor.redact(line);
+      const inferredLevel =
+        level !== 'info'
+          ? level
+          : /\b(error|fatal|panic|failed)\b/i.test(clean)
+            ? 'error'
+            : /\bwarn/i.test(clean)
+              ? 'warning'
+              : 'info';
+      this.coreLogs.push({
+        id: this.coreLogSeq++,
+        timestampMillis: Date.now(),
+        source,
+        level: inferredLevel,
+        message: clean,
+      });
+    }
+    if (this.coreLogs.length > 500) {
+      this.coreLogs = this.coreLogs.slice(-500);
+    }
+    this.emit('coreLogs', this.coreLogs);
+  }
+
+  resolveBinDir(): string {
+    const userBin = path.join(this.userDataDir, 'bin');
+    if (fs.existsSync(path.join(userBin, 'xray.exe'))) {
+      return userBin;
+    }
+    const pkgBin = path.join(this.packagedResourcesPath, 'bin');
+    if (fs.existsSync(path.join(pkgBin, 'xray.exe'))) {
+      return pkgBin;
+    }
+    return path.join(this.appPath, 'resources/bin');
+  }
+
+  resolveWritableBinDir(): string {
+    const pkgBin = path.join(this.packagedResourcesPath, 'bin');
+    if (fs.existsSync(pkgBin)) {
+      try {
+        const probe = path.join(pkgBin, '.write-check');
+        fs.writeFileSync(probe, 'ok');
+        fs.unlinkSync(probe);
+        return pkgBin;
+      } catch {
+        return path.join(this.userDataDir, 'bin');
+      }
+    }
+    const devBin = path.join(this.appPath, 'resources/bin');
+    if (fs.existsSync(devBin)) return devBin;
+    return path.join(this.userDataDir, 'bin');
+  }
+
+  private updateConnection(patch: Partial<VpnConnection>): void {
+    this.connection = { ...this.connection, ...patch };
+    this.emit('state', this.connection);
+  }
+
+  private resolveActiveServer(): Server | null {
+    const data = this.store.getData();
+    if (data.servers.length === 0) return null;
+    if (!data.activeServerId) {
+      return bestServer(data.servers);
+    }
+    return data.servers.find((s) => s.id === data.activeServerId) ?? bestServer(data.servers);
+  }
+
+  async connect(explicitServer?: Server): Promise<void> {
+    if (this.connection.phase === 'CONNECTING' || this.connection.phase === 'DISCONNECTING') {
+      return;
+    }
+    if (this.connection.phase === 'CONNECTED') {
+      await this.disconnect();
+    }
+
+    const server = explicitServer ?? this.resolveActiveServer();
+    if (!server) {
+      this.updateConnection({
+        phase: 'ERROR',
+        errorCategory: 'CONFIG_INVALID',
+        errorMessage: 'No usable server is available. Import a subscription or add a server first.',
+      });
+      return;
+    }
+
+    const prefs = this.store.getPreferences();
+    if (prefs.tun.enabled && !this.isAdmin) {
+      this.updateConnection({
+        phase: 'ERROR',
+        server,
+        errorCategory: 'PERMISSION_DENIED',
+        errorMessage:
+          'TUN Mode creates a Wintun virtual adapter and modifies Windows routes, which requires Administrator privileges. Click "Restart as Admin" to elevate.',
+      });
+      this.appendCoreLog('veyra', 'error', 'TUN Mode denied: application is not elevated.');
+      return;
+    }
+
+    const binDir = this.resolveBinDir();
+    const xrayExe = path.join(binDir, 'xray.exe');
+    const singBoxExe = path.join(binDir, 'sing-box.exe');
+    const wintunDll = path.join(binDir, 'wintun.dll');
+    const geoAvailable =
+      fs.existsSync(path.join(binDir, 'geoip.dat')) &&
+      fs.existsSync(path.join(binDir, 'geosite.dat'));
+
+    if (!fs.existsSync(xrayExe)) {
+      this.updateConnection({
+        phase: 'ERROR',
+        server,
+        errorCategory: 'CORE_STOPPED',
+        errorMessage: `xray.exe was not found in ${binDir}. Open Settings → Core Manager to download it.`,
+      });
+      return;
+    }
+
+    if (prefs.tun.enabled) {
+      if (!fs.existsSync(wintunDll)) {
+        this.updateConnection({
+          phase: 'ERROR',
+          server,
+          errorCategory: 'TUN_INTERFACE',
+          errorMessage: `wintun.dll was not found in ${binDir}. Download cores from Settings → Core Manager.`,
+        });
+        return;
+      }
+      if (prefs.tun.engine === 'sing-box' && !fs.existsSync(singBoxExe)) {
+        this.updateConnection({
+          phase: 'ERROR',
+          server,
+          errorCategory: 'CORE_STOPPED',
+          errorMessage: `sing-box.exe was not found in ${binDir}. Switch TUN engine to Xray or download cores.`,
+        });
+        return;
+      }
+    }
+
+    this.intentionalStop = false;
+    this.prevDownBytes = 0;
+    this.prevUpBytes = 0;
+    this.lastStatsAt = Date.now();
+    this.addEventLog('CONNECTING', server.name);
+    this.updateConnection({
+      phase: 'CONNECTING',
+      server,
+      connectedAtMillis: null,
+      downloadBytesPerSecond: 0,
+      uploadBytesPerSecond: 0,
+      sessionBytes: 0,
+      tunActive: false,
+      systemProxyActive: false,
+      activeCore: null,
+      errorMessage: null,
+      errorCategory: 'OTHER',
+    });
+
+    this.watchdogTimer = setTimeout(() => {
+      if (this.connection.phase === 'CONNECTING') {
+        void this.handleConnectFailure('TIMEOUT', 'Connection timed out after 20 seconds.');
+      }
+    }, 20000);
+
+    try {
+      const runtimeDir = path.join(this.userDataDir, 'runtime');
+      fs.mkdirSync(runtimeDir, { recursive: true });
+      const xrayMode = !prefs.tun.enabled
+        ? 'proxy'
+        : prefs.tun.engine === 'xray'
+          ? 'xray-tun'
+          : 'tun-upstream';
+
+      const xrayCfg = buildXrayConfig(server, {
+        mode: xrayMode,
+        preferences: prefs,
+        geoDataAvailable: geoAvailable,
+      });
+      const xrayCfgPath = path.join(runtimeDir, 'xray-config.json');
+      fs.writeFileSync(xrayCfgPath, JSON.stringify(xrayCfg, null, 2), 'utf-8');
+
+      this.appendCoreLog('veyra', 'info', `Starting Xray-core (${xrayMode}) for ${server.name}`);
+      this.xrayProc = spawn(xrayExe, ['run', '-c', xrayCfgPath], {
+        cwd: binDir,
+        windowsHide: true,
+        env: { ...process.env, XRAY_LOCATION_ASSET: binDir },
+      });
+
+      let earlyXrayError = '';
+      this.xrayProc.stdout?.on('data', (d: Buffer) => {
+        const text = d.toString('utf-8');
+        this.appendCoreLog('xray', 'info', text);
+      });
+      this.xrayProc.stderr?.on('data', (d: Buffer) => {
+        const text = d.toString('utf-8');
+        earlyXrayError += text;
+        this.appendCoreLog('xray', 'error', text);
+      });
+      this.xrayProc.on('exit', (code) => {
+        this.xrayProc = null;
+        if (!this.intentionalStop && (this.connection.phase === 'CONNECTED' || this.connection.phase === 'CONNECTING')) {
+          const msg = SecretRedactor.redact(earlyXrayError.trim()) || `Xray-core exited with code ${code ?? 'unknown'}.`;
+          void this.handleConnectFailure(classifyError(msg), msg);
+        }
+      });
+
+      await waitForTcpPort('127.0.0.1', prefs.inbounds.socksPort, 8000, () => this.xrayProc === null);
+
+      let tunActive = false;
+        // In proxy mode (no TUN): apply Windows system proxy
+        let systemProxyActive = false;
+        if (!prefs.tun.enabled) {
+          // Capture the user's proxy state before Veyra modifies it, so we can restore it.
+          if (!this.store.getData().proxyAppliedByVeyra) {
+            try {
+              const snapshot = await readWindowsProxySnapshot();
+              this.store.setProxySnapshot(snapshot);
+            } catch (err) {
+              this.appendCoreLog('veyra', 'warning', `Failed to capture Windows proxy snapshot: ${SecretRedactor.redact(err instanceof Error ? err.message : String(err))}`);
+            }
+          }
+
+          if (prefs.systemProxyMode === 'pac') {
+            await this.pacServer.start(prefs.inbounds.pacPort, prefs);
+            const pacUrl = `http://127.0.0.1:${prefs.inbounds.pacPort}/pac.js`;
+            await applyWindowsProxy('pac', prefs.inbounds.httpPort, pacUrl);
+            this.store.setProxyAppliedByVeyra(true);
+            systemProxyActive = true;
+          } else if (prefs.systemProxyMode === 'set') {
+            await applyWindowsProxy('set', prefs.inbounds.httpPort, '');
+            this.store.setProxyAppliedByVeyra(true);
+            systemProxyActive = true;
+          } else {
+            await clearWindowsProxy().catch(() => undefined);
+            this.store.setProxyAppliedByVeyra(false);
+            systemProxyActive = false;
+          }
+        } else {
+          this.startXrayStatsPolling(xrayExe, binDir, prefs.inbounds.apiPort);
+          tunActive = true;
+          // Clear any leftover Veyra-applied proxy in TUN mode to prevent double-proxying.
+          // Restore the user's previous snapshot rather than just disabling.
+          if (this.store.getData().proxyAppliedByVeyra) {
+            const snapshot = this.store.getData().proxySnapshot as WindowsProxySnapshot | null | undefined;
+            try {
+              await restoreWindowsProxySnapshot(snapshot);
+            } catch {
+              await clearWindowsProxy().catch(() => undefined);
+            } finally {
+              this.store.setProxySnapshot(null);
+              this.store.setProxyAppliedByVeyra(false);
+            }
+          }
+        }
+
+      const activeCore: VpnConnection['activeCore'] =
+        tunActive && prefs.tun.engine === 'sing-box' ? 'sing-box+xray' : 'xray';
+
+      this.addEventLog('CONNECTED', server.name, tunActive ? 'TUN Mode' : `Proxy :${prefs.inbounds.httpPort}`);
+      this.updateConnection({
+        phase: 'CONNECTED',
+        server,
+        connectedAtMillis: Date.now(),
+        tunActive,
+        systemProxyActive,
+        activeCore,
+        errorMessage: null,
+      });
+    } catch (err) {
+      const msg = SecretRedactor.redact(err instanceof Error ? err.message : String(err));
+      await this.handleConnectFailure(classifyError(msg, prefs.tun.enabled), msg);
+    }
+  }
+
+  private async handleConnectFailure(category: VpnErrorCategory, message: string): Promise<void> {
+    await this.teardownProcessesAndProxy();
+    this.updateConnection({
+      phase: 'ERROR',
+      connectedAtMillis: null,
+      downloadBytesPerSecond: 0,
+      uploadBytesPerSecond: 0,
+      tunActive: false,
+      systemProxyActive: false,
+      activeCore: null,
+      errorCategory: category,
+      errorMessage: message,
+    });
+  }
+
+  async disconnect(): Promise<void> {
+    if (this.connection.phase === 'DISCONNECTED') return;
+    this.intentionalStop = true;
+    this.updateConnection({ phase: 'DISCONNECTING' });
+    await this.teardownProcessesAndProxy();
+    this.addEventLog('DISCONNECTED', this.connection.server?.name);
+    this.updateConnection({
+      phase: 'DISCONNECTED',
+      connectedAtMillis: null,
+      downloadBytesPerSecond: 0,
+      uploadBytesPerSecond: 0,
+      tunActive: false,
+      systemProxyActive: false,
+      activeCore: null,
+      errorMessage: null,
+    });
+  }
+
+  async reconnectIfConnected(): Promise<void> {
+    if (this.connection.phase === 'CONNECTED' || this.connection.phase === 'CONNECTING') {
+      await this.disconnect();
+      await this.connect();
+    }
+  }
+
+  async recoverStaleProxyOnStartup(): Promise<void> {
+    const data = this.store.getData();
+    if (!data.proxyAppliedByVeyra) return;
+    await this.runCleanup('startup-recovery');
+  }
+
+  async dispose(): Promise<void> {
+    this.intentionalStop = true;
+    await this.runCleanup('dispose');
+  }
+
+  /**
+   * Idempotent cleanup used by tray quit, window close, app quit, elevate relaunch,
+   * and startup recovery. Restores the previous Windows proxy snapshot when Veyra
+   * applied a proxy, then tears down PAC/processes.
+   */
+  async runCleanup(reason: string): Promise<void> {
+    return this.cleanupOnce(reason);
+  }
+
+  private async doCleanup(_reason: string): Promise<void> {
+    if (this.watchdogTimer) {
+      clearTimeout(this.watchdogTimer);
+      this.watchdogTimer = null;
+    }
+    if (this.statsInterval) {
+      clearInterval(this.statsInterval);
+      this.statsInterval = null;
+    }
+    if (this.clashStreamReq) {
+      try {
+        this.clashStreamReq.destroy();
+      } catch {
+        // ignore
+      }
+      this.clashStreamReq = null;
+    }
+
+    await Promise.all([killChildGracefully(this.singBoxProc), killChildGracefully(this.xrayProc)]);
+    this.singBoxProc = null;
+    this.xrayProc = null;
+    await this.pacServer.stop().catch(() => undefined);
+
+    const data = this.store.getData();
+    await runProxyCleanup(
+      { proxyAppliedByVeyra: data.proxyAppliedByVeyra, snapshot: data.proxySnapshot },
+      {
+        restore: (snapshot) => restoreWindowsProxySnapshot(snapshot),
+        clear: () => clearWindowsProxy(),
+        resetFlags: () => {
+          this.store.setProxySnapshot(null);
+          this.store.setProxyAppliedByVeyra(false);
+        },
+      },
+    );
+  }
+
+  private async teardownProcessesAndProxy(): Promise<void> {
+    await this.runCleanup('teardown');
+  }
+
+  private startXrayStatsPolling(xrayExe: string, binDir: string, apiPort: number): void {
+    this.statsInterval = setInterval(() => {
+      if (!this.xrayProc || this.connection.phase !== 'CONNECTED') return;
+      execFile(
+        xrayExe,
+        ['api', 'statsquery', `--server=127.0.0.1:${apiPort}`, '-pattern', 'outbound>>>proxy>>>traffic'],
+        { cwd: binDir, windowsHide: true, timeout: 2500 },
+        (err, stdout) => {
+          if (err || !stdout.trim()) return;
+          try {
+            const data = JSON.parse(stdout) as { stat?: { name?: string; value?: number | string }[] };
+            let upTotal = 0;
+            let downTotal = 0;
+            for (const item of data.stat ?? []) {
+              const val = Number(item.value ?? 0);
+              if (item.name?.endsWith('>>>uplink')) upTotal = val;
+              else if (item.name?.endsWith('>>>downlink')) downTotal = val;
+            }
+            const now = Date.now();
+            const dtSec = Math.max(0.5, (now - this.lastStatsAt) / 1000);
+            this.lastStatsAt = now;
+            const dUp = Math.max(0, upTotal - this.prevUpBytes);
+            const dDown = Math.max(0, downTotal - this.prevDownBytes);
+            this.prevUpBytes = upTotal;
+            this.prevDownBytes = downTotal;
+            this.updateConnection({
+              uploadBytesPerSecond: Math.round(dUp / dtSec),
+              downloadBytesPerSecond: Math.round(dDown / dtSec),
+              sessionBytes: upTotal + downTotal,
+            });
+          } catch {
+            // ignore non-json
+          }
+        },
+      );
+    }, 1200);
+  }
+}
+
+function classifyError(msg: string, tun = false): VpnErrorCategory {
+  const lower = msg.toLowerCase();
+  if (lower.includes('admin') || lower.includes('elevation') || lower.includes('access is denied')) {
+    return 'PERMISSION_DENIED';
+  }
+  if (
+    tun &&
+    (lower.includes('wintun') ||
+      lower.includes('tun') ||
+      lower.includes('interface') ||
+      lower.includes('route'))
+  ) {
+    return 'TUN_INTERFACE';
+  }
+  if (lower.includes('timeout') || lower.includes('timed out')) {
+    return 'TIMEOUT';
+  }
+  if (lower.includes('invalid') || lower.includes('parse') || lower.includes('unmarshal') || lower.includes('decode')) {
+    return 'CONFIG_INVALID';
+  }
+  return 'CORE_STOPPED';
+}
+
+function waitForTcpPort(
+  host: string,
+  port: number,
+  timeoutMs: number,
+  aborted: () => boolean,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  return new Promise((resolve, reject) => {
+    const attempt = () => {
+      if (aborted()) {
+        reject(new Error('Core process exited before binding local port.'));
+        return;
+      }
+      if (Date.now() > deadline) {
+        reject(new Error(`Timed out waiting for local port ${port} to open.`));
+        return;
+      }
+      const sock = net.createConnection({ host, port });
+      sock.once('connect', () => {
+        sock.destroy();
+        resolve();
+      });
+      sock.once('error', () => {
+        sock.destroy();
+        setTimeout(attempt, 120);
+      });
+    };
+    attempt();
+  });
+}
+
+function killChildGracefully(proc: ChildProcess | null): Promise<void> {
+  if (!proc || proc.killed || proc.exitCode !== null) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      if (proc.pid) {
+        execFile('taskkill.exe', ['/PID', String(proc.pid), '/T', '/F'], { windowsHide: true }, () =>
+          resolve(),
+        );
+      } else {
+        resolve();
+      }
+    }, 1500);
+    proc.once('exit', () => {
+      clearTimeout(timer);
+      resolve();
+    });
+    try {
+      proc.kill('SIGTERM');
+    } catch {
+      clearTimeout(timer);
+      resolve();
+    }
+  });
+}

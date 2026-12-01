@@ -78,9 +78,9 @@ export function registerIpcHandlers(options: {
     await broadcastSnapshot();
   });
 
-  ipcMain.handle('veyra:selectServer', async (_e, serverId: string | null, isAuto: boolean) => {
+  ipcMain.handle('veyra:selectServer', async (_e, serverId: string | null) => {
     store.setSelection(serverId);
-    if (isAuto) {
+    if (serverId === null) {
       const best = bestServer(store.getData().servers);
       coreManager.addEventLog('AUTO_SELECTED', best?.name);
     } else {

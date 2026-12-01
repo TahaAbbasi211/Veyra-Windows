@@ -21,7 +21,6 @@ export interface PersistedData {
   servers: Server[];
   subscriptions: SubscriptionGroup[];
   activeServerId: string | null;
-  lastSelectedServerId: string | null;
   windowBounds: WindowBounds;
   proxyAppliedByVeyra: boolean;
   proxySnapshot: WindowsProxySnapshot | null;
@@ -79,7 +78,6 @@ export class VeyraStore {
         servers: Array.isArray(parsed.servers) ? parsed.servers : [],
         subscriptions: Array.isArray(parsed.subscriptions) ? parsed.subscriptions : [],
         activeServerId: typeof parsed.activeServerId === 'string' ? parsed.activeServerId : null,
-        lastSelectedServerId: typeof parsed.lastSelectedServerId === 'string' ? parsed.lastSelectedServerId : null,
         windowBounds: parsed.windowBounds ?? { width: 1280, height: 800 },
         proxyAppliedByVeyra: Boolean(parsed.proxyAppliedByVeyra),
         proxySnapshot: (parsed.proxySnapshot as WindowsProxySnapshot | null) ?? null,
@@ -115,7 +113,6 @@ export class VeyraStore {
       servers: [],
       subscriptions: [],
       activeServerId: null,
-      lastSelectedServerId: null,
       windowBounds: { width: 1280, height: 800 },
       proxyAppliedByVeyra: false,
       proxySnapshot: null,
@@ -162,7 +159,6 @@ export class VeyraStore {
 
   setActiveServerId(id: string | null): void {
     this.data.activeServerId = id;
-    if (id) this.data.lastSelectedServerId = id;
     this.save();
   }
 
@@ -195,7 +191,6 @@ export class VeyraStore {
   /** Selecting a server directly; `null` means auto-select (fastest). */
   setSelection(selectedServerId: string | null): void {
     this.data.activeServerId = selectedServerId;
-    if (selectedServerId) this.data.lastSelectedServerId = selectedServerId;
     this.save();
   }
 }

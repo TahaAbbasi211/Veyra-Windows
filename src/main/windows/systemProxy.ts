@@ -39,21 +39,6 @@ function runPowerShell(script: string): Promise<string> {
   });
 }
 
-function parseRegDword(raw: string, name: string): number | null {
-  const re = new RegExp(`^\s*${name}\s+REG_DWORD\s+0x([0-9a-fA-F]+)\s*$`, 'm');
-  const m = raw.match(re);
-  if (!m) return null;
-  return parseInt(m[1], 16);
-}
-
-function parseRegSz(raw: string, name: string): string | null {
-  const re = new RegExp(`^\s*${name}\s+REG_SZ\s+(.*?)\s*$`, 'm');
-  const m = raw.match(re);
-  if (!m) return null;
-  const value = m[1].trim();
-  return value ? value : null;
-}
-
 export async function readWindowsProxySnapshot(): Promise<WindowsProxySnapshot> {
   const raw = await runPowerShell(
     `Get-ItemProperty -Path '${REG_PATH}' | Format-List ProxyEnable,ProxyServer,ProxyOverride,AutoConfigURL`,
@@ -76,7 +61,33 @@ export async function readWindowsProxySnapshot(): Promise<WindowsProxySnapshot> 
   };
 }
 
-export async function applyWindowsProxy(mode: SystemProxyMode, httpPort: number, pacUrl: string): Promise<void> {
+/**
+ * Pure builder for the PowerShell script that enables the WinINet proxy.
+ * `bypass` is written to `ProxyOverride` only when non-empty, so the user's
+ * local-address bypass list reaches the registry instead of staying UI-only.
+ */
+export function buildSetProxyScript(httpPort: number, bypass?: string | null): string {
+  const proxyServer = `127.0.0.1:${httpPort}`;
+  const cleanBypass = (bypass ?? '').trim();
+  const override = cleanBypass
+    ? `Set-ItemProperty -Path $p -Name ProxyOverride -Value '${cleanBypass.replace(/'/g, "''")}' -Type String`
+    : `Remove-ItemProperty -Path $p -Name ProxyOverride -ErrorAction SilentlyContinue`;
+  return `
+$p = '${REG_PATH}'
+Set-ItemProperty -Path $p -Name ProxyEnable -Value 1 -Type DWord
+Set-ItemProperty -Path $p -Name ProxyServer -Value '${proxyServer}' -Type String
+${override}
+Remove-ItemProperty -Path $p -Name AutoConfigURL -ErrorAction SilentlyContinue
+${WININET_REFRESH}
+`;
+}
+
+export async function applyWindowsProxy(
+  mode: SystemProxyMode,
+  httpPort: number,
+  pacUrl: string,
+  bypass?: string | null,
+): Promise<void> {
   if (mode === 'off' || mode === 'clear') {
     await clearWindowsProxy();
     return;
@@ -93,17 +104,9 @@ ${WININET_REFRESH}
     return;
   }
 
-  // global / set
+  // set (system proxy)
   if (mode === 'set') {
-    const proxyServer = `127.0.0.1:${httpPort}`;
-    const script = `
-$p = '${REG_PATH}'
-Set-ItemProperty -Path $p -Name ProxyEnable -Value 1 -Type DWord
-Set-ItemProperty -Path $p -Name ProxyServer -Value '${proxyServer}' -Type String
-Remove-ItemProperty -Path $p -Name AutoConfigURL -ErrorAction SilentlyContinue
-${WININET_REFRESH}
-`;
-    await runPowerShell(script);
+    await runPowerShell(buildSetProxyScript(httpPort, bypass));
     return;
   }
 

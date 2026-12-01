@@ -13,7 +13,7 @@ export interface VeyraBridge {
   getSnapshot: () => Promise<AppStateSnapshot>;
   connect: (serverId?: string | null) => Promise<void>;
   disconnect: () => Promise<void>;
-  selectServer: (serverId: string | null, isAuto: boolean) => Promise<void>;
+  selectServer: (serverId: string | null) => Promise<void>;
   updatePreferences: (patch: Partial<AppPreferences>, reconnect?: boolean) => Promise<void>;
   importSubscription: (url: string) => Promise<{ ok: boolean; count: number; error?: string }>;
   refreshAllSubscriptions: () => Promise<{ refreshed: number }>;
@@ -53,7 +53,7 @@ const api: VeyraBridge = {
   getSnapshot: () => ipcRenderer.invoke('veyra:getSnapshot'),
   connect: (serverId) => ipcRenderer.invoke('veyra:connect', serverId),
   disconnect: () => ipcRenderer.invoke('veyra:disconnect'),
-  selectServer: (serverId, isAuto) => ipcRenderer.invoke('veyra:selectServer', serverId, isAuto),
+  selectServer: (serverId) => ipcRenderer.invoke('veyra:selectServer', serverId),
   updatePreferences: (patch, reconnect = false) =>
     ipcRenderer.invoke('veyra:updatePreferences', patch, reconnect),
   importSubscription: (url) => ipcRenderer.invoke('veyra:importSubscription', url),

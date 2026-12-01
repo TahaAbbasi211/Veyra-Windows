@@ -221,7 +221,7 @@ export function ServersPage({
         <div>
           <SectionHeader title={t('serversRecommended')} />
           <VeyraCard
-            onClick={() => void window.veyra.selectServer(null, true)}
+            onClick={() => void window.veyra.selectServer(null)}
             selected={isAutoSelect}
             style={{ padding: '14px 16px' }}
           >
@@ -268,7 +268,7 @@ export function ServersPage({
                 key={srv.id}
                 server={srv}
                 selected={!isAutoSelect && selectedServerId === srv.id}
-                onSelect={() => void window.veyra.selectServer(srv.id, false)}
+                onSelect={() => void window.veyra.selectServer(srv.id)}
                 onConnect={() => void window.veyra.connect(srv.id)}
                 onQr={() => setQrServer(srv)}
                 onCopy={async () => {
@@ -309,7 +309,7 @@ export function ServersPage({
                   key={srv.id}
                   server={srv}
                   selected={!isAutoSelect && selectedServerId === srv.id}
-                  onSelect={() => void window.veyra.selectServer(srv.id, false)}
+                  onSelect={() => void window.veyra.selectServer(srv.id)}
                   onConnect={() => void window.veyra.connect(srv.id)}
                   onQr={() => setQrServer(srv)}
                   onCopy={async () => {

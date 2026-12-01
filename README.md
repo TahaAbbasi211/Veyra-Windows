@@ -24,6 +24,18 @@ Veyra for Windows is the Windows desktop edition of **Veyra VPN**, faithfully pr
 - **Diagnostics & Core Manager**:
   - Fast TCPing & Real Delay (`generate_204` through Xray), Sort by Ping, Deduplicate, Prune Timeout, QR Code share, Redacted Core Console, and built-in Core/Geo updater.
 
+## Screenshots
+
+Sample data only.
+
+| Home (light) | Home (dark) | Home (Persian, RTL) |
+| --- | --- | --- |
+| ![Home light](docs/screenshots/01-home-light.png) | ![Home dark](docs/screenshots/02-home-dark.png) | ![Home Persian](docs/screenshots/03-home-fa-rtl.png) |
+
+| Routing | Settings | Services | Logs |
+| --- | --- | --- | --- |
+| ![Routing](docs/screenshots/05-routing.png) | ![Settings](docs/screenshots/06-settings.png) | ![Services](docs/screenshots/07-services.png) | ![Logs](docs/screenshots/08-logs.png) |
+
 ## Development
 
 ```powershell

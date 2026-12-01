@@ -15,10 +15,11 @@ import {
   type VpnErrorCategory,
 } from '@shared/types';
 import { buildXrayConfig } from './xrayConfigBuilder';
-import { buildSingBoxTunConfig } from './singBoxConfigBuilder';
+import { buildSingBoxLaunch } from './singBoxLaunch';
 import { PacServer } from '../windows/pacServer';
 import { applyWindowsProxy, clearWindowsProxy, readWindowsProxySnapshot, restoreWindowsProxySnapshot, type WindowsProxySnapshot } from '../windows/systemProxy';
 import { createIdempotentRunner, runProxyCleanup } from './cleanupRunner';
+import { deriveActiveCore } from './coreState';
 import type { VeyraStore } from '../store';
 
 export class CoreManager extends EventEmitter {
@@ -324,39 +325,100 @@ export class CoreManager extends EventEmitter {
       await waitForTcpPort('127.0.0.1', prefs.inbounds.socksPort, 8000, () => this.xrayProc === null);
 
       let tunActive = false;
-        // In proxy mode (no TUN): apply Windows system proxy
-        let systemProxyActive = false;
-        if (!prefs.tun.enabled) {
-          // Capture the user's proxy state before Veyra modifies it, so we can restore it.
-          if (!this.store.getData().proxyAppliedByVeyra) {
-            try {
-              const snapshot = await readWindowsProxySnapshot();
-              this.store.setProxySnapshot(snapshot);
-            } catch (err) {
-              this.appendCoreLog('veyra', 'warning', `Failed to capture Windows proxy snapshot: ${SecretRedactor.redact(err instanceof Error ? err.message : String(err))}`);
-            }
-          }
+      let systemProxyActive = false;
 
-          if (prefs.systemProxyMode === 'pac') {
-            await this.pacServer.start(prefs.inbounds.pacPort, prefs);
-            const pacUrl = `http://127.0.0.1:${prefs.inbounds.pacPort}/pac.js`;
-            await applyWindowsProxy('pac', prefs.inbounds.httpPort, pacUrl);
-            this.store.setProxyAppliedByVeyra(true);
-            systemProxyActive = true;
-          } else if (prefs.systemProxyMode === 'set') {
-            await applyWindowsProxy('set', prefs.inbounds.httpPort, '');
-            this.store.setProxyAppliedByVeyra(true);
-            systemProxyActive = true;
-          } else {
+      if (prefs.tun.enabled) {
+        // TUN mode: never leave a system proxy in place (prevents double-proxying).
+        if (this.store.getData().proxyAppliedByVeyra) {
+          const snapshot = this.store.getData().proxySnapshot as WindowsProxySnapshot | null | undefined;
+          try {
+            await restoreWindowsProxySnapshot(snapshot);
+          } catch {
             await clearWindowsProxy().catch(() => undefined);
+          } finally {
+            this.store.setProxySnapshot(null);
             this.store.setProxyAppliedByVeyra(false);
-            systemProxyActive = false;
           }
-        } else {
+        }
+
+        if (prefs.tun.engine === 'sing-box') {
+          const singBoxExe = path.join(binDir, 'sing-box.exe');
+          if (!fs.existsSync(singBoxExe)) {
+            throw new Error(
+              'sing-box.exe not found in bin directory. Download cores or place sing-box.exe in resources/bin.',
+            );
+          }
+          const launch = buildSingBoxLaunch(prefs, binDir, runtimeDir);
+          fs.writeFileSync(launch.configPath, JSON.stringify(launch.config, null, 2), 'utf-8');
+          this.appendCoreLog('veyra', 'info', `Starting sing-box TUN (${prefs.tun.stack}) for ${server.name}`);
+          this.singBoxProc = spawn(launch.exe, launch.args, {
+            cwd: binDir,
+            windowsHide: true,
+            env: launch.env,
+          });
+
+          let earlySingBoxError = '';
+          this.singBoxProc.stdout?.on('data', (d: Buffer) => {
+            this.appendCoreLog('sing-box', 'info', d.toString('utf-8'));
+          });
+          this.singBoxProc.stderr?.on('data', (d: Buffer) => {
+            const text = d.toString('utf-8');
+            earlySingBoxError += text;
+            this.appendCoreLog('sing-box', 'error', text);
+          });
+          this.singBoxProc.on('exit', (code) => {
+            this.singBoxProc = null;
+            if (
+              !this.intentionalStop &&
+              (this.connection.phase === 'CONNECTED' || this.connection.phase === 'CONNECTING')
+            ) {
+              const msg =
+                SecretRedactor.redact(earlySingBoxError.trim()) ||
+                `sing-box exited with code ${code ?? 'unknown'}.`;
+              void this.handleConnectFailure(classifyError(msg, true), msg);
+            }
+          });
+
+          await waitForTcpPort(
+            '127.0.0.1',
+            prefs.inbounds.clashApiPort,
+            8000,
+            () => this.singBoxProc === null || this.xrayProc === null,
+          );
           this.startXrayStatsPolling(xrayExe, binDir, prefs.inbounds.apiPort);
           tunActive = true;
-          // Clear any leftover Veyra-applied proxy in TUN mode to prevent double-proxying.
-          // Restore the user's previous snapshot rather than just disabling.
+        } else {
+          // xray-tun: Xray handles TUN directly.
+          this.startXrayStatsPolling(xrayExe, binDir, prefs.inbounds.apiPort);
+          tunActive = true;
+        }
+      } else {
+        // Proxy mode (no TUN): apply Windows system proxy.
+        if (!this.store.getData().proxyAppliedByVeyra) {
+          try {
+            const snapshot = await readWindowsProxySnapshot();
+            this.store.setProxySnapshot(snapshot);
+          } catch (err) {
+            this.appendCoreLog(
+              'veyra',
+              'warning',
+              `Failed to capture Windows proxy snapshot: ${SecretRedactor.redact(err instanceof Error ? err.message : String(err))}`,
+            );
+          }
+        }
+
+        if (prefs.systemProxyMode === 'pac') {
+          await this.pacServer.start(prefs.inbounds.pacPort, prefs);
+          const pacUrl = `http://127.0.0.1:${prefs.inbounds.pacPort}/pac.js`;
+          await applyWindowsProxy('pac', prefs.inbounds.httpPort, pacUrl);
+          this.store.setProxyAppliedByVeyra(true);
+          systemProxyActive = true;
+        } else if (prefs.systemProxyMode === 'set') {
+          await applyWindowsProxy('set', prefs.inbounds.httpPort, '', prefs.systemProxyBypass);
+          this.store.setProxyAppliedByVeyra(true);
+          systemProxyActive = true;
+        } else {
+          // off / clear / unchanged: ensure any previously applied proxy is restored.
           if (this.store.getData().proxyAppliedByVeyra) {
             const snapshot = this.store.getData().proxySnapshot as WindowsProxySnapshot | null | undefined;
             try {
@@ -369,9 +431,12 @@ export class CoreManager extends EventEmitter {
             }
           }
         }
+      }
 
-      const activeCore: VpnConnection['activeCore'] =
-        tunActive && prefs.tun.engine === 'sing-box' ? 'sing-box+xray' : 'xray';
+      const activeCore = deriveActiveCore({
+        xrayRunning: this.xrayProc !== null,
+        singBoxRunning: this.singBoxProc !== null,
+      });
 
       this.addEventLog('CONNECTED', server.name, tunActive ? 'TUN Mode' : `Proxy :${prefs.inbounds.httpPort}`);
       this.updateConnection({
@@ -467,8 +532,9 @@ export class CoreManager extends EventEmitter {
       this.clashStreamReq = null;
     }
 
-    await Promise.all([killChildGracefully(this.singBoxProc), killChildGracefully(this.xrayProc)]);
+    await killChildGracefully(this.singBoxProc);
     this.singBoxProc = null;
+    await killChildGracefully(this.xrayProc);
     this.xrayProc = null;
     await this.pacServer.stop().catch(() => undefined);
 

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { buildRestoreScript, type WindowsProxySnapshot } from '../src/main/windows/systemProxy';
+import { buildRestoreScript, buildSetProxyScript, type WindowsProxySnapshot } from '../src/main/windows/systemProxy';
 
 function snapshot(partial: Partial<WindowsProxySnapshot> = {}): WindowsProxySnapshot {
   return {
@@ -48,5 +48,20 @@ describe('buildRestoreScript', () => {
     // The other fields are still restored.
     expect(script).toContain('ProxyServer');
     expect(script).toContain('AutoConfigURL');
+  });
+});
+
+describe('buildSetProxyScript', () => {
+  it('writes the user bypass list into ProxyOverride', () => {
+    const script = buildSetProxyScript(10809, '<local>;*.example.net');
+    expect(script).toContain("Set-ItemProperty -Path $p -Name ProxyServer -Value '127.0.0.1:10809' -Type String");
+    expect(script).toContain("Set-ItemProperty -Path $p -Name ProxyOverride -Value '<local>;*.example.net' -Type String");
+    expect(script).toContain('ProxyEnable -Value 1');
+  });
+
+  it('escapes quotes and drops an empty bypass instead of writing one', () => {
+    expect(buildSetProxyScript(10809, "a'b")).toContain("'a''b'");
+    const empty = buildSetProxyScript(10809, '   ');
+    expect(empty).toContain('Remove-ItemProperty -Path $p -Name ProxyOverride');
   });
 });

@@ -16,7 +16,7 @@ describe('SecretRedactor', () => {
 
 describe('CountryDetect & Formatters', () => {
   it('detects countries and formats sizes and Persian digits', () => {
-    expect(CountryDetect.fromServerName('SWEDEN-Taha 4.88TB')?.code).toBe('SE');
+    expect(CountryDetect.fromServerName('SWEDEN-Demo 4.88TB')?.code).toBe('SE');
     expect(CountryDetect.flagEmoji('SE')).toBe('🇸🇪');
     expect(formatDataSize(1536, false)).toBe('1.5 KB');
     expect(formatDuration(65, true)).toBe('۰۱:۰۵');

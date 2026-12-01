@@ -13,14 +13,14 @@ app.setPath('userData', tmpUserData);
 const sampleServers = [
   {
     id: 'se-01',
-    name: 'SWEDEN-Taha | 4.88TB',
+    name: 'SWEDEN-Demo | 4.88TB',
     countryCode: 'SE',
     city: 'se.example.net',
     protocol: 'VLESS',
     latencyMs: 68,
     realDelayMs: 92,
     isHealthy: true,
-    rawLink: 'vless://11111111-1111-4111-8111-111111111111@se.example.net:443?type=tcp&security=reality&pbk=Fza9rNaB_7v4dQxO-1JzLQGvSbdO4ZL7uHfJPw8F-0o#SWEDEN-Taha',
+    rawLink: 'vless://11111111-1111-4111-8111-111111111111@se.example.net:443?type=tcp&security=reality&pbk=Fza9rNaB_7v4dQxO-1JzLQGvSbdO4ZL7uHfJPw8F-0o#SWEDEN-Demo',
     host: 'se.example.net',
     port: 443,
     unsupportedReason: null,

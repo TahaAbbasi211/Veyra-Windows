@@ -23,7 +23,9 @@ export function buildSingBoxTunConfig(prefs: AppPreferences): Record<string, unk
 
   if (prefs.tun.dnsHijack) {
     rules.push({
-      protocol: 'dns',
+      type: 'logical',
+      mode: 'or',
+      rules: [{ protocol: 'dns' }, { port: 53 }],
       action: 'hijack-dns',
     });
   }

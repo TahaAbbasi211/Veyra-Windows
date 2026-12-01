@@ -1,2 +1,2 @@
-95715ecc9f1dd8e198def1facf3a584c8567bd06a3281b528d83333d454c0d3d  Veyra-0.1.1-win-x64-portable.exe
-0687184c2e9f45b8c35864fb3c0583912f059774312de5df04d2bb02dcec29be  Veyra-0.1.1-win-x64-setup.exe
+f7bd186ceff7acd3e9fbe32c55540b2ecad6870c71ab5cd1395dda9f50425d82  Veyra-0.1.1-win-x64-portable.exe
+c2905d67afe2fe2330614207033ee99bdcb6ead469c07b299958c3d6273c36e9  Veyra-0.1.1-win-x64-setup.exe

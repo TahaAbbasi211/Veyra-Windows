@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { app } from 'electron';
-import { buildElevationCommand } from './elevationCommand';
+import { buildElevationCommand, resolveElevationTarget, runElevatedRelaunch } from './elevationCommand';
 
 let cachedAdmin: boolean | null = null;
 
@@ -20,29 +20,29 @@ export function checkIsAdmin(): Promise<boolean> {
 }
 
 export async function relaunchAsAdmin(beforeExit?: () => Promise<void>): Promise<boolean> {
-  const exe = process.execPath;
-  const args = app.isPackaged ? [] : [app.getAppPath()];
+  const { exe, args } = resolveElevationTarget({
+    isPackaged: app.isPackaged,
+    execPath: process.execPath,
+    appPath: app.getAppPath(),
+    env: process.env,
+  });
   const command = buildElevationCommand(exe, args);
-  return new Promise((resolve) => {
-    execFile(
-      'powershell.exe',
-      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', command],
-      { windowsHide: true, timeout: 15000 },
-      async (err) => {
-        if (err) {
-          resolve(false);
-          return;
-        }
-        try {
-          await beforeExit?.();
-        } catch {
-          // best-effort cleanup before elevation
-        }
-        app.releaseSingleInstanceLock();
-        // Give the elevated process a moment to start, then exit.
-        setTimeout(() => app.exit(0), 250);
-        resolve(true);
-      },
-    );
+  return runElevatedRelaunch({
+    releaseSingleInstanceLock: () => app.releaseSingleInstanceLock(),
+    requestSingleInstanceLock: () => app.requestSingleInstanceLock(),
+    launch: () =>
+      new Promise((resolve) => {
+        execFile(
+          'powershell.exe',
+          ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', command],
+          { windowsHide: true, timeout: 60000 },
+          (err) => resolve(!err),
+        );
+      }),
+    beforeExit,
+    scheduleExit: (code) => {
+      // Give the elevated process a moment to start, then exit.
+      setTimeout(() => app.exit(code), 250);
+    },
   });
 }

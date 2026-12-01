@@ -246,7 +246,14 @@ export function HomePage({
             </div>
             <div
               className="selectable-text"
-              style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginTop: 8, lineHeight: 1.5 }}
+              style={{
+                fontSize: 12.5,
+                color: 'var(--text-secondary)',
+                marginTop: 8,
+                lineHeight: 1.5,
+                overflowWrap: 'anywhere',
+                wordBreak: 'break-word',
+              }}
             >
               {connection.errorMessage}
             </div>

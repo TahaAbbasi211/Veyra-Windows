@@ -1,4 +1,4 @@
-import { describe, it } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -69,5 +69,30 @@ describe('SingBoxConfigBuilder (real sing-box.exe check validation)', () => {
       tun: { ...DEFAULT_PREFERENCES.tun, enabled: true, stack: 'system' },
     };
     validateWithRealSingBox(buildSingBoxTunConfig(prefs));
+  });
+
+  it('includes logical OR dnsHijack rule (protocol dns OR port 53) when dnsHijack is true', () => {
+    const cfg = buildSingBoxTunConfig({
+      ...DEFAULT_PREFERENCES,
+      tun: { ...DEFAULT_PREFERENCES.tun, enabled: true, dnsHijack: true },
+    });
+    const rules = (cfg.route as { rules: Record<string, unknown>[] }).rules;
+    expect(rules).toContainEqual({
+      type: 'logical',
+      mode: 'or',
+      rules: [{ protocol: 'dns' }, { port: 53 }],
+      action: 'hijack-dns',
+    });
+    validateWithRealSingBox(cfg);
+  });
+
+  it('omits hijack-dns rules when dnsHijack is false', () => {
+    const cfg = buildSingBoxTunConfig({
+      ...DEFAULT_PREFERENCES,
+      tun: { ...DEFAULT_PREFERENCES.tun, enabled: true, dnsHijack: false },
+    });
+    const rules = (cfg.route as { rules: Record<string, unknown>[] }).rules;
+    expect(rules.some((rule) => rule.action === 'hijack-dns')).toBe(false);
+    validateWithRealSingBox(cfg);
   });
 });

@@ -32,9 +32,9 @@ Sample data only.
 | --- | --- | --- |
 | ![Home light](docs/screenshots/01-home-light.png) | ![Home dark](docs/screenshots/02-home-dark.png) | ![Home Persian](docs/screenshots/03-home-fa-rtl.png) |
 
-| Routing | Settings | Services | Logs |
-| --- | --- | --- | --- |
-| ![Routing](docs/screenshots/05-routing.png) | ![Settings](docs/screenshots/06-settings.png) | ![Services](docs/screenshots/07-services.png) | ![Logs](docs/screenshots/08-logs.png) |
+| Home (light) | Home (dark) | Home (Persian, RTL) | Servers | Routing | Settings | Services | Logs |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| ![Home light](docs/screenshots/01-home-light.png) | ![Home dark](docs/screenshots/02-home-dark.png) | ![Home Persian](docs/screenshots/03-home-fa-rtl.png) | ![Servers](docs/screenshots/04-servers.png) | ![Routing](docs/screenshots/05-routing.png) | ![Settings](docs/screenshots/06-settings.png) | ![Services](docs/screenshots/07-services.png) | ![Logs](docs/screenshots/08-logs.png) |
 
 ## Development
 

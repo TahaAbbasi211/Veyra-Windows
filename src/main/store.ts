@@ -157,11 +157,6 @@ export class VeyraStore {
     this.save();
   }
 
-  setActiveServerId(id: string | null): void {
-    this.data.activeServerId = id;
-    this.save();
-  }
-
   setWindowBounds(bounds: WindowBounds): void {
     this.data.windowBounds = bounds;
     this.save();

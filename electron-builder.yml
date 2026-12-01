@@ -12,6 +12,7 @@ files:
   - package.json
   - LICENSE
   - NOTICE.md
+  - LICENSES/**/*
 extraResources:
   - from: resources/bin
     to: bin

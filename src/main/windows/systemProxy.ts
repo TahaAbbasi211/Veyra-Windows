@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import type { SystemProxyMode } from '@shared/types';
 
-const REG_PATH = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings';
+const REG_PATH = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings';
 
 export interface WindowsProxySnapshot {
   proxyEnable: number;

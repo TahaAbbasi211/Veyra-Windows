@@ -32,9 +32,9 @@ export const fa: TranslationDict = {
 
   homeRoutePair: 'مسیر: {0} > {1}',
   homeRouteAutoLabel: 'انتخاب خودکار',
-  homeIpNow: 'IP شما اکنون: ',
-  homeCurrentIp: 'IP فعلی: {0}',
-  homeIpUnknown: 'IP فعلی: نامشخص',
+  homeIpNow: 'متصل از طریق: ',
+  homeCurrentIp: 'سرور انتخابی: {0}',
+  homeIpUnknown: 'متصل نیست',
   homeServersReadyOne: '{0} سرور آماده',
   homeServersReadyMany: '{0} سرور آماده',
 

@@ -29,6 +29,7 @@ export async function runProxyCleanup(
   io: ProxyCleanupIo,
 ): Promise<void> {
   let restoreSucceeded = false;
+  let clearSucceeded = false;
 
   for (const step of computeCleanupSteps(state)) {
     if (step === 'restore-snapshot') {
@@ -40,10 +41,19 @@ export async function runProxyCleanup(
       }
     } else if (step === 'clear-proxy-fallback') {
       if (!restoreSucceeded) {
-        await io.clear().catch(() => undefined);
+        try {
+          await io.clear();
+          clearSucceeded = true;
+        } catch {
+          clearSucceeded = false;
+        }
       }
     } else {
-      io.resetFlags();
+      // Preserve recovery flags if both restore and clear failed when Veyra applied a proxy,
+      // so recoverStaleProxyOnStartup() can retry on next launch.
+      if (!state.proxyAppliedByVeyra || restoreSucceeded || clearSucceeded) {
+        io.resetFlags();
+      }
     }
   }
 }

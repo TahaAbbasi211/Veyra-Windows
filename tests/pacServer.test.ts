@@ -11,7 +11,7 @@ function runPac(prefs = DEFAULT_PREFERENCES, url = 'http://example.com/', host =
   };
   const isInNet = () => false;
   const isPlainHostName = (h: string) => !h.includes('.');
-  const dnsDomainIs = (h: string, d: string) => h === d || h.endsWith('.' + d);
+  const dnsDomainIs = (h: string, d: string) => h.endsWith(d);
   const shExpMatch = () => false;
   const FindProxyForURL = fn(isPlainHostName, dnsDomainIs, isInNet, dnsResolve, shExpMatch);
   return FindProxyForURL(url, host);
@@ -45,6 +45,24 @@ describe('pacServer', () => {
   it('direct domains return DIRECT', () => {
     const prefs = { ...DEFAULT_PREFERENCES, bypassDomains: ['direct.example'] };
     expect(runPac(prefs, 'http://direct.example/', 'direct.example')).toBe('DIRECT');
+  });
+
+  it('respects domain boundaries for blockDomains under real dnsDomainIs semantics', () => {
+    const prefs = { ...DEFAULT_PREFERENCES, blockDomains: ['blocked.example'] };
+    expect(runPac(prefs, 'http://notblocked.example/', 'notblocked.example')).toBe(
+      'PROXY 127.0.0.1:10809; SOCKS5 127.0.0.1:10808; DIRECT',
+    );
+    expect(runPac(prefs, 'http://blocked.example/', 'blocked.example')).toBe('PROXY 127.0.0.1:0');
+    expect(runPac(prefs, 'http://sub.blocked.example/', 'sub.blocked.example')).toBe('PROXY 127.0.0.1:0');
+  });
+
+  it('respects domain boundaries for bypassDomains under real dnsDomainIs semantics', () => {
+    const prefs = { ...DEFAULT_PREFERENCES, bypassDomains: ['direct.example'] };
+    expect(runPac(prefs, 'http://notdirect.example/', 'notdirect.example')).toBe(
+      'PROXY 127.0.0.1:10809; SOCKS5 127.0.0.1:10808; DIRECT',
+    );
+    expect(runPac(prefs, 'http://direct.example/', 'direct.example')).toBe('DIRECT');
+    expect(runPac(prefs, 'http://sub.direct.example/', 'sub.direct.example')).toBe('DIRECT');
   });
 
   it('default route uses configured proxy ports', () => {

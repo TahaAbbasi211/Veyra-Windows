@@ -4,6 +4,7 @@ import {
   createIdempotentRunner,
   runProxyCleanup,
 } from '../src/main/core/cleanupRunner';
+import { isCurrentConnectAttempt } from '../src/main/core/coreManager';
 
 const fakeSnapshot = {
   proxyEnable: 1,
@@ -67,7 +68,7 @@ describe('runProxyCleanup', () => {
     expect(calls).toEqual(['restore', 'clear', 'reset']);
   });
 
-  it('resets flags even when the clear fallback also fails', async () => {
+  it('keeps recovery flags when both restore and clear fallback fail', async () => {
     const resetFlags = vi.fn();
     await runProxyCleanup(
       { proxyAppliedByVeyra: true, snapshot: null },
@@ -81,7 +82,7 @@ describe('runProxyCleanup', () => {
         resetFlags,
       },
     );
-    expect(resetFlags).toHaveBeenCalledTimes(1);
+    expect(resetFlags).not.toHaveBeenCalled();
   });
 
   it('does nothing but reset when no proxy was applied', async () => {
@@ -124,5 +125,66 @@ describe('createIdempotentRunner', () => {
     await run();
     await run();
     expect(fn).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('isCurrentConnectAttempt', () => {
+  it('allows transition when attemptId matches, intentionalStop is false, and phase matches', () => {
+    expect(
+      isCurrentConnectAttempt({
+        attemptId: 1,
+        currentAttemptId: 1,
+        intentionalStop: false,
+        phase: 'CONNECTING',
+        requirePhase: 'CONNECTING',
+      }),
+    ).toBe(true);
+  });
+
+  it('blocks late transition to CONNECTED after attemptId is invalidated by timeout or disconnect', async () => {
+    let currentAttemptId = 1;
+    let phase: 'CONNECTING' | 'CONNECTED' | 'ERROR' = 'CONNECTING';
+    const attempt = currentAttemptId;
+
+    const slowAsyncStep = Promise.resolve().then(() => {
+      // Simulate watchdog timeout or handleConnectFailure incrementing attemptId
+      currentAttemptId++;
+      phase = 'ERROR';
+    });
+    await slowAsyncStep;
+
+    const canTransitionToConnected = isCurrentConnectAttempt({
+      attemptId: attempt,
+      currentAttemptId,
+      intentionalStop: false,
+      phase,
+    });
+    if (canTransitionToConnected) {
+      phase = 'CONNECTED';
+    }
+
+    expect(canTransitionToConnected).toBe(false);
+    expect(phase).toBe('ERROR');
+  });
+
+  it('blocks when intentionalStop is true or when required phase no longer matches', () => {
+    expect(
+      isCurrentConnectAttempt({
+        attemptId: 2,
+        currentAttemptId: 2,
+        intentionalStop: true,
+        phase: 'CONNECTING',
+      }),
+    ).toBe(false);
+
+    expect(
+      isCurrentConnectAttempt({
+        attemptId: 2,
+        currentAttemptId: 2,
+        intentionalStop: false,
+        phase: 'ERROR',
+        requirePhase: 'CONNECTING',
+      }),
+    ).toBe(false);
   });
 });

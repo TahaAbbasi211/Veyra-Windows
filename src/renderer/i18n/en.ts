@@ -30,9 +30,9 @@ export const en = {
 
   homeRoutePair: 'Route: {0} > {1}',
   homeRouteAutoLabel: 'Auto-select',
-  homeIpNow: 'Your IP now: ',
-  homeCurrentIp: 'Current IP: {0}',
-  homeIpUnknown: 'Current IP: unknown',
+  homeIpNow: 'Connected via: ',
+  homeCurrentIp: 'Selected server: {0}',
+  homeIpUnknown: 'Not connected',
   homeServersReadyOne: '{0} server ready',
   homeServersReadyMany: '{0} servers ready',
 

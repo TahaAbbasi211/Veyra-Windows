@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import { buildRestoreScript, buildSetProxyScript, type WindowsProxySnapshot } from '../src/main/windows/systemProxy';
 
+const EXPECTED_REG_LINE = "$p = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings'";
+
 function snapshot(partial: Partial<WindowsProxySnapshot> = {}): WindowsProxySnapshot {
   return {
     proxyEnable: 1,
@@ -13,6 +15,12 @@ function snapshot(partial: Partial<WindowsProxySnapshot> = {}): WindowsProxySnap
 }
 
 describe('buildRestoreScript', () => {
+  it('uses an uncorrupted HKCU registry path with backslashes', () => {
+    const script = buildRestoreScript(snapshot());
+    expect(script).toContain(EXPECTED_REG_LINE);
+    expect(script).not.toContain('HKCU:SoftwareMicrosoft');
+  });
+
   it('restores every captured field', () => {
     const script = buildRestoreScript(snapshot({ autoConfigUrl: 'http://127.0.0.1:1081/pac.js' }));
     expect(script).toContain('Set-ItemProperty -Path $p -Name ProxyEnable -Value 1 -Type DWord');
@@ -52,6 +60,12 @@ describe('buildRestoreScript', () => {
 });
 
 describe('buildSetProxyScript', () => {
+  it('uses an uncorrupted HKCU registry path with backslashes', () => {
+    const script = buildSetProxyScript(10809, '<local>');
+    expect(script).toContain(EXPECTED_REG_LINE);
+    expect(script).not.toContain('HKCU:SoftwareMicrosoft');
+  });
+
   it('writes the user bypass list into ProxyOverride', () => {
     const script = buildSetProxyScript(10809, '<local>;*.example.net');
     expect(script).toContain("Set-ItemProperty -Path $p -Name ProxyServer -Value '127.0.0.1:10809' -Type String");

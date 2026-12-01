@@ -8,24 +8,27 @@ This file lists the third-party components used or bundled by **Veyra for Window
 | Item | Value |
 | --- | --- |
 | Role | Primary proxy protocol core (`xray.exe`) and GeoIP/GeoSite routing databases (`geoip.dat`, `geosite.dat`) |
-| Source | <https://github.com/XTLS/Xray-core> |
-| License | Mozilla Public License 2.0 (MPL-2.0) |
+| Version | v26.11.9 |
+| Source | <https://github.com/XTLS/Xray-core/tree/v26.11.9> (repo: <https://github.com/XTLS/Xray-core>) |
+| License | Mozilla Public License 2.0 (MPL-2.0) — see `LICENSE` |
 | Copyright | XTLS and contributors |
 
 ### sing-box
 | Item | Value |
 | --- | --- |
 | Role | Windows TUN virtual adapter, DNS hijack, and process-level split tunneling engine (`sing-box.exe`) |
-| Source | <https://github.com/SagerNet/sing-box> |
-| License | GNU General Public License v3.0 or later (GPL-3.0-or-later) |
+| Version | v1.14.6 |
+| Source | <https://github.com/SagerNet/sing-box/tree/v1.14.6> (repo: <https://github.com/SagerNet/sing-box>) |
+| License | GNU General Public License v3.0 or later (GPL-3.0-or-later) — full text in `LICENSES/GPL-3.0.txt` |
 | Copyright | nekohasekai / SagerNet and contributors |
 
 ### Wintun
 | Item | Value |
 | --- | --- |
 | Role | Layer-3 TUN virtual network driver for Windows (`wintun.dll`) |
-| Source | <https://www.wintun.net/> |
-| License | GPL-2.0 / Prebuilt signed binary distribution |
+| Version | 0.14.1 |
+| Source | <https://www.wintun.net/> (archive: <https://www.wintun.net/builds/wintun-0.14.1.zip>, source: <https://git.zx2c4.com/wintun/tag/?h=0.14.1>) |
+| License | GNU General Public License v2.0 (GPL-2.0) / Prebuilt signed binary distribution — full text in `LICENSES/GPL-2.0.txt` |
 | Copyright | WireGuard / Jason A. Donenfeld |
 
 ## UI & Desktop Runtime

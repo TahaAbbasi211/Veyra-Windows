@@ -470,10 +470,10 @@ export function HomePage({
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12.5 }}>
               <MapPin size={15} color={connected ? 'var(--success)' : 'var(--accent-idle)'} />
-              {connected && countryInfo ? (
+              {connected && (countryInfo || activeServer) ? (
                 <span>
                   <span style={{ color: 'var(--text-secondary)' }}>{t('homeIpNow')}</span>
-                  <strong style={{ color: 'var(--success)' }}>{countryInfo.name}</strong>
+                  <strong style={{ color: 'var(--success)' }}>{countryInfo?.name ?? activeServer?.name}</strong>
                 </span>
               ) : countryInfo ? (
                 <span style={{ color: 'var(--text-secondary)' }}>

@@ -22,6 +22,23 @@ import { createIdempotentRunner, runProxyCleanup } from './cleanupRunner';
 import { deriveActiveCore } from './coreState';
 import type { VeyraStore } from '../store';
 
+/**
+ * Pure guard verifying whether an in-flight connection attempt is still current
+ * and allowed to mutate connection state or advance to `CONNECTED`.
+ */
+export function isCurrentConnectAttempt(state: {
+  attemptId: number;
+  currentAttemptId: number;
+  intentionalStop: boolean;
+  phase?: VpnConnection['phase'];
+  requirePhase?: VpnConnection['phase'];
+}): boolean {
+  if (state.intentionalStop) return false;
+  if (state.attemptId !== state.currentAttemptId) return false;
+  if (state.requirePhase !== undefined && state.phase !== state.requirePhase) return false;
+  return true;
+}
+
 export class CoreManager extends EventEmitter {
   private readonly store: VeyraStore;
   private readonly userDataDir: string;
@@ -45,6 +62,7 @@ export class CoreManager extends EventEmitter {
   private coreLogs: CoreLogLine[] = [];
   private readonly cleanupOnce = createIdempotentRunner((reason: string) => this.doCleanup(reason));
   private intentionalStop = false;
+  private connectAttemptId = 0;
 
   private connection: VpnConnection = {
     phase: 'DISCONNECTED',
@@ -176,6 +194,40 @@ export class CoreManager extends EventEmitter {
     this.emit('state', this.connection);
   }
 
+  private isCurrentAttempt(attempt: number, requirePhase?: VpnConnection['phase']): boolean {
+    return isCurrentConnectAttempt({
+      attemptId: attempt,
+      currentAttemptId: this.connectAttemptId,
+      intentionalStop: this.intentionalStop,
+      phase: this.connection.phase,
+      requirePhase,
+    });
+  }
+
+  private clearWatchdog(): void {
+    if (this.watchdogTimer) {
+      clearTimeout(this.watchdogTimer);
+      this.watchdogTimer = null;
+    }
+  }
+
+  private async cleanupAbortedAttempt(
+    spawnedXray: ChildProcess | null,
+    spawnedSingBox: ChildProcess | null,
+  ): Promise<void> {
+    await killChildGracefully(spawnedSingBox);
+    if (this.singBoxProc === spawnedSingBox) {
+      this.singBoxProc = null;
+    }
+    await killChildGracefully(spawnedXray);
+    if (this.xrayProc === spawnedXray) {
+      this.xrayProc = null;
+    }
+    if (this.connection.phase !== 'CONNECTING' && this.connection.phase !== 'CONNECTED') {
+      await this.teardownProcessesAndProxy();
+    }
+  }
+
   private resolveActiveServer(): Server | null {
     const data = this.store.getData();
     if (data.servers.length === 0) return null;
@@ -255,7 +307,9 @@ export class CoreManager extends EventEmitter {
       }
     }
 
+    const attempt = ++this.connectAttemptId;
     this.intentionalStop = false;
+    this.clearWatchdog();
     this.prevDownBytes = 0;
     this.prevUpBytes = 0;
     this.lastStatsAt = Date.now();
@@ -275,10 +329,13 @@ export class CoreManager extends EventEmitter {
     });
 
     this.watchdogTimer = setTimeout(() => {
-      if (this.connection.phase === 'CONNECTING') {
+      if (this.isCurrentAttempt(attempt, 'CONNECTING')) {
         void this.handleConnectFailure('TIMEOUT', 'Connection timed out after 20 seconds.');
       }
     }, 20000);
+
+    let spawnedXray: ChildProcess | null = null;
+    let spawnedSingBox: ChildProcess | null = null;
 
     try {
       const runtimeDir = path.join(this.userDataDir, 'runtime');
@@ -298,31 +355,46 @@ export class CoreManager extends EventEmitter {
       fs.writeFileSync(xrayCfgPath, JSON.stringify(xrayCfg, null, 2), 'utf-8');
 
       this.appendCoreLog('veyra', 'info', `Starting Xray-core (${xrayMode}) for ${server.name}`);
-      this.xrayProc = spawn(xrayExe, ['run', '-c', xrayCfgPath], {
+      spawnedXray = spawn(xrayExe, ['run', '-c', xrayCfgPath], {
         cwd: binDir,
         windowsHide: true,
         env: { ...process.env, XRAY_LOCATION_ASSET: binDir },
       });
+      this.xrayProc = spawnedXray;
 
       let earlyXrayError = '';
-      this.xrayProc.stdout?.on('data', (d: Buffer) => {
+      spawnedXray.stdout?.on('data', (d: Buffer) => {
         const text = d.toString('utf-8');
         this.appendCoreLog('xray', 'info', text);
       });
-      this.xrayProc.stderr?.on('data', (d: Buffer) => {
+      spawnedXray.stderr?.on('data', (d: Buffer) => {
         const text = d.toString('utf-8');
         earlyXrayError += text;
         this.appendCoreLog('xray', 'error', text);
       });
-      this.xrayProc.on('exit', (code) => {
-        this.xrayProc = null;
-        if (!this.intentionalStop && (this.connection.phase === 'CONNECTED' || this.connection.phase === 'CONNECTING')) {
+      spawnedXray.on('exit', (code) => {
+        if (this.xrayProc === spawnedXray) {
+          this.xrayProc = null;
+        }
+        if (
+          this.isCurrentAttempt(attempt) &&
+          (this.connection.phase === 'CONNECTED' || this.connection.phase === 'CONNECTING')
+        ) {
           const msg = SecretRedactor.redact(earlyXrayError.trim()) || `Xray-core exited with code ${code ?? 'unknown'}.`;
           void this.handleConnectFailure(classifyError(msg), msg);
         }
       });
 
-      await waitForTcpPort('127.0.0.1', prefs.inbounds.socksPort, 8000, () => this.xrayProc === null);
+      await waitForTcpPort(
+        '127.0.0.1',
+        prefs.inbounds.socksPort,
+        8000,
+        () => this.xrayProc !== spawnedXray || !this.isCurrentAttempt(attempt),
+      );
+      if (!this.isCurrentAttempt(attempt)) {
+        await this.cleanupAbortedAttempt(spawnedXray, spawnedSingBox);
+        return;
+      }
 
       let tunActive = false;
       let systemProxyActive = false;
@@ -339,6 +411,10 @@ export class CoreManager extends EventEmitter {
             this.store.setProxySnapshot(null);
             this.store.setProxyAppliedByVeyra(false);
           }
+          if (!this.isCurrentAttempt(attempt)) {
+            await this.cleanupAbortedAttempt(spawnedXray, spawnedSingBox);
+            return;
+          }
         }
 
         if (prefs.tun.engine === 'sing-box') {
@@ -351,25 +427,28 @@ export class CoreManager extends EventEmitter {
           const launch = buildSingBoxLaunch(prefs, binDir, runtimeDir);
           fs.writeFileSync(launch.configPath, JSON.stringify(launch.config, null, 2), 'utf-8');
           this.appendCoreLog('veyra', 'info', `Starting sing-box TUN (${prefs.tun.stack}) for ${server.name}`);
-          this.singBoxProc = spawn(launch.exe, launch.args, {
+          spawnedSingBox = spawn(launch.exe, launch.args, {
             cwd: binDir,
             windowsHide: true,
             env: launch.env,
           });
+          this.singBoxProc = spawnedSingBox;
 
           let earlySingBoxError = '';
-          this.singBoxProc.stdout?.on('data', (d: Buffer) => {
+          spawnedSingBox.stdout?.on('data', (d: Buffer) => {
             this.appendCoreLog('sing-box', 'info', d.toString('utf-8'));
           });
-          this.singBoxProc.stderr?.on('data', (d: Buffer) => {
+          spawnedSingBox.stderr?.on('data', (d: Buffer) => {
             const text = d.toString('utf-8');
             earlySingBoxError += text;
             this.appendCoreLog('sing-box', 'error', text);
           });
-          this.singBoxProc.on('exit', (code) => {
-            this.singBoxProc = null;
+          spawnedSingBox.on('exit', (code) => {
+            if (this.singBoxProc === spawnedSingBox) {
+              this.singBoxProc = null;
+            }
             if (
-              !this.intentionalStop &&
+              this.isCurrentAttempt(attempt) &&
               (this.connection.phase === 'CONNECTED' || this.connection.phase === 'CONNECTING')
             ) {
               const msg =
@@ -383,8 +462,15 @@ export class CoreManager extends EventEmitter {
             '127.0.0.1',
             prefs.inbounds.clashApiPort,
             8000,
-            () => this.singBoxProc === null || this.xrayProc === null,
+            () =>
+              this.singBoxProc !== spawnedSingBox ||
+              this.xrayProc !== spawnedXray ||
+              !this.isCurrentAttempt(attempt),
           );
+          if (!this.isCurrentAttempt(attempt)) {
+            await this.cleanupAbortedAttempt(spawnedXray, spawnedSingBox);
+            return;
+          }
           this.startXrayStatsPolling(xrayExe, binDir, prefs.inbounds.apiPort);
           tunActive = true;
         } else {
@@ -397,6 +483,10 @@ export class CoreManager extends EventEmitter {
         if (!this.store.getData().proxyAppliedByVeyra) {
           try {
             const snapshot = await readWindowsProxySnapshot();
+            if (!this.isCurrentAttempt(attempt)) {
+              await this.cleanupAbortedAttempt(spawnedXray, spawnedSingBox);
+              return;
+            }
             this.store.setProxySnapshot(snapshot);
           } catch (err) {
             this.appendCoreLog(
@@ -404,18 +494,34 @@ export class CoreManager extends EventEmitter {
               'warning',
               `Failed to capture Windows proxy snapshot: ${SecretRedactor.redact(err instanceof Error ? err.message : String(err))}`,
             );
+            if (!this.isCurrentAttempt(attempt)) {
+              await this.cleanupAbortedAttempt(spawnedXray, spawnedSingBox);
+              return;
+            }
           }
         }
 
         if (prefs.systemProxyMode === 'pac') {
           await this.pacServer.start(prefs.inbounds.pacPort, prefs);
+          if (!this.isCurrentAttempt(attempt)) {
+            await this.cleanupAbortedAttempt(spawnedXray, spawnedSingBox);
+            return;
+          }
           const pacUrl = `http://127.0.0.1:${prefs.inbounds.pacPort}/pac.js`;
           await applyWindowsProxy('pac', prefs.inbounds.httpPort, pacUrl);
           this.store.setProxyAppliedByVeyra(true);
+          if (!this.isCurrentAttempt(attempt)) {
+            await this.cleanupAbortedAttempt(spawnedXray, spawnedSingBox);
+            return;
+          }
           systemProxyActive = true;
         } else if (prefs.systemProxyMode === 'set') {
           await applyWindowsProxy('set', prefs.inbounds.httpPort, '', prefs.systemProxyBypass);
           this.store.setProxyAppliedByVeyra(true);
+          if (!this.isCurrentAttempt(attempt)) {
+            await this.cleanupAbortedAttempt(spawnedXray, spawnedSingBox);
+            return;
+          }
           systemProxyActive = true;
         } else {
           // off / clear / unchanged: ensure any previously applied proxy is restored.
@@ -429,8 +535,17 @@ export class CoreManager extends EventEmitter {
               this.store.setProxySnapshot(null);
               this.store.setProxyAppliedByVeyra(false);
             }
+            if (!this.isCurrentAttempt(attempt)) {
+              await this.cleanupAbortedAttempt(spawnedXray, spawnedSingBox);
+              return;
+            }
           }
         }
+      }
+
+      if (!this.isCurrentAttempt(attempt)) {
+        await this.cleanupAbortedAttempt(spawnedXray, spawnedSingBox);
+        return;
       }
 
       const activeCore = deriveActiveCore({
@@ -438,6 +553,7 @@ export class CoreManager extends EventEmitter {
         singBoxRunning: this.singBoxProc !== null,
       });
 
+      this.clearWatchdog();
       this.addEventLog('CONNECTED', server.name, tunActive ? 'TUN Mode' : `Proxy :${prefs.inbounds.httpPort}`);
       this.updateConnection({
         phase: 'CONNECTED',
@@ -449,13 +565,20 @@ export class CoreManager extends EventEmitter {
         errorMessage: null,
       });
     } catch (err) {
+      if (!this.isCurrentAttempt(attempt)) {
+        await this.cleanupAbortedAttempt(spawnedXray, spawnedSingBox);
+        return;
+      }
       const msg = SecretRedactor.redact(err instanceof Error ? err.message : String(err));
       await this.handleConnectFailure(classifyError(msg, prefs.tun.enabled), msg);
     }
   }
 
   private async handleConnectFailure(category: VpnErrorCategory, message: string): Promise<void> {
+    this.connectAttemptId++;
+    this.clearWatchdog();
     await this.teardownProcessesAndProxy();
+    if (this.intentionalStop) return;
     this.updateConnection({
       phase: 'ERROR',
       connectedAtMillis: null,
@@ -471,7 +594,9 @@ export class CoreManager extends EventEmitter {
 
   async disconnect(): Promise<void> {
     if (this.connection.phase === 'DISCONNECTED') return;
+    this.connectAttemptId++;
     this.intentionalStop = true;
+    this.clearWatchdog();
     this.updateConnection({ phase: 'DISCONNECTING' });
     await this.teardownProcessesAndProxy();
     this.addEventLog('DISCONNECTED', this.connection.server?.name);
@@ -501,7 +626,9 @@ export class CoreManager extends EventEmitter {
   }
 
   async dispose(): Promise<void> {
+    this.connectAttemptId++;
     this.intentionalStop = true;
+    this.clearWatchdog();
     await this.runCleanup('dispose');
   }
 
@@ -515,10 +642,7 @@ export class CoreManager extends EventEmitter {
   }
 
   private async doCleanup(_reason: string): Promise<void> {
-    if (this.watchdogTimer) {
-      clearTimeout(this.watchdogTimer);
-      this.watchdogTimer = null;
-    }
+    this.clearWatchdog();
     if (this.statsInterval) {
       clearInterval(this.statsInterval);
       this.statsInterval = null;

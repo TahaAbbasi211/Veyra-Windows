@@ -33,12 +33,12 @@ export function buildPacScript(prefs: AppPreferences): string {
   var blockSuffixes = ${JSON.stringify(blockSuffixes)};
   for (var i = 0; i < blockSuffixes.length; i++) {
     var s = blockSuffixes[i];
-    if (s && (host === s || dnsDomainIs(host, s))) return "${blockProxy}";
+    if (s && (host === s || dnsDomainIs(host, "." + s))) return "${blockProxy}";
   }
   var directSuffixes = ${JSON.stringify(directSuffixes)};
   for (var k = 0; k < directSuffixes.length; k++) {
     var d = directSuffixes[k];
-    if (d && (host === d || dnsDomainIs(host, d))) return "DIRECT";
+    if (d && (host === d || dnsDomainIs(host, "." + d))) return "DIRECT";
   }${bypassLanCheck}
   return "${proxyStr}";
 }

@@ -4,7 +4,7 @@ Veyra for Windows is the Windows desktop edition of **Veyra VPN**, faithfully pr
 
 ## Build Status
 
-> **Unsigned builds.** Local Windows builds are not code-signed and are not published from this repository. Windows SmartScreen may warn on first launch. Compare each artifact against `SHA256SUMS.txt` before running it.
+> **Unsigned preview builds.** Windows preview builds are published via GitHub Releases from this repository, are not code-signed, and Windows SmartScreen may warn on first launch. Verify each artifact against `SHA256SUMS.txt` before running it.
 
 ## Features
 

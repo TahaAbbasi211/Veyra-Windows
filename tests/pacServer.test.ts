@@ -50,7 +50,7 @@ describe('pacServer', () => {
   it('respects domain boundaries for blockDomains under real dnsDomainIs semantics', () => {
     const prefs = { ...DEFAULT_PREFERENCES, blockDomains: ['blocked.example'] };
     expect(runPac(prefs, 'http://notblocked.example/', 'notblocked.example')).toBe(
-      'PROXY 127.0.0.1:10809; SOCKS5 127.0.0.1:10808; DIRECT',
+      'PROXY 127.0.0.1:20809; SOCKS5 127.0.0.1:20808; DIRECT',
     );
     expect(runPac(prefs, 'http://blocked.example/', 'blocked.example')).toBe('PROXY 127.0.0.1:0');
     expect(runPac(prefs, 'http://sub.blocked.example/', 'sub.blocked.example')).toBe('PROXY 127.0.0.1:0');
@@ -59,7 +59,7 @@ describe('pacServer', () => {
   it('respects domain boundaries for bypassDomains under real dnsDomainIs semantics', () => {
     const prefs = { ...DEFAULT_PREFERENCES, bypassDomains: ['direct.example'] };
     expect(runPac(prefs, 'http://notdirect.example/', 'notdirect.example')).toBe(
-      'PROXY 127.0.0.1:10809; SOCKS5 127.0.0.1:10808; DIRECT',
+      'PROXY 127.0.0.1:20809; SOCKS5 127.0.0.1:20808; DIRECT',
     );
     expect(runPac(prefs, 'http://direct.example/', 'direct.example')).toBe('DIRECT');
     expect(runPac(prefs, 'http://sub.direct.example/', 'sub.direct.example')).toBe('DIRECT');
@@ -72,7 +72,7 @@ describe('pacServer', () => {
 
   it('does not call dnsResolve for domain names', () => {
     const prefs = { ...DEFAULT_PREFERENCES, bypassLan: true, bypassDomains: ['ok.test'], blockDomains: ['bad.test'] };
-    expect(runPac(prefs, 'http://some.domain/', 'some.domain')).toBe('PROXY 127.0.0.1:10809; SOCKS5 127.0.0.1:10808; DIRECT');
+    expect(runPac(prefs, 'http://some.domain/', 'some.domain')).toBe('PROXY 127.0.0.1:20809; SOCKS5 127.0.0.1:20808; DIRECT');
     expect(runPac(prefs, 'http://ok.test/', 'ok.test')).toBe('DIRECT');
     expect(runPac(prefs, 'http://bad.test/', 'bad.test')).toBe('PROXY 127.0.0.1:0');
   });

@@ -456,6 +456,9 @@ export function registerIpcHandlers(options: {
   ipcMain.handle('veyra:checkCoreUpdates', () => checkLatestCoreReleases());
 
   ipcMain.handle('veyra:downloadCores', async () => {
+    if (coreManager.getConnection().phase !== 'DISCONNECTED') {
+      await coreManager.disconnect();
+    }
     const targetDir = coreManager.resolveWritableBinDir();
     const versions = await downloadAndInstallCores(targetDir, (progress) => {
       const win = getWindow();

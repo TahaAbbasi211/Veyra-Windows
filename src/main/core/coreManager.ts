@@ -5,6 +5,7 @@ import http from 'node:http';
 import { spawn, execFile, type ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { SecretRedactor } from '@shared/secretRedactor';
+import { createCoalescedRunner } from '@shared/settingsValidation';
 import {
   bestServer,
   type CoreLogLine,
@@ -20,6 +21,7 @@ import { PacServer } from '../windows/pacServer';
 import { applyWindowsProxy, clearWindowsProxy, readWindowsProxySnapshot, restoreWindowsProxySnapshot, type WindowsProxySnapshot } from '../windows/systemProxy';
 import { createIdempotentRunner, runProxyCleanup } from './cleanupRunner';
 import { deriveActiveCore } from './coreState';
+import { appendCoreErrorSnippet, findConflictingPorts, formatCoreExitError } from './portCheck';
 import type { VeyraStore } from '../store';
 
 /**
@@ -63,6 +65,9 @@ export class CoreManager extends EventEmitter {
   private readonly cleanupOnce = createIdempotentRunner((reason: string) => this.doCleanup(reason));
   private intentionalStop = false;
   private connectAttemptId = 0;
+  private reconnecting = false;
+  private reconnectCancelled = false;
+  private readonly coalescedReconnect = createCoalescedRunner(() => this.performReconnectStep());
 
   private connection: VpnConnection = {
     phase: 'DISCONNECTED',
@@ -336,8 +341,39 @@ export class CoreManager extends EventEmitter {
 
     let spawnedXray: ChildProcess | null = null;
     let spawnedSingBox: ChildProcess | null = null;
+    let earlyXrayError = '';
+    let earlySingBoxError = '';
+    let xrayClosed: Promise<void> = Promise.resolve();
+    let singBoxClosed: Promise<void> = Promise.resolve();
 
     try {
+      const listenAddr = prefs.inbounds.allowLan ? '0.0.0.0' : '127.0.0.1';
+      const portChecks = [
+        { label: 'SOCKS', host: listenAddr, port: prefs.inbounds.socksPort },
+        { label: 'HTTP', host: listenAddr, port: prefs.inbounds.httpPort },
+        { label: 'Xray API', host: '127.0.0.1', port: prefs.inbounds.apiPort },
+      ];
+      if (!prefs.tun.enabled && prefs.systemProxyMode === 'pac') {
+        portChecks.push({ label: 'PAC', host: '127.0.0.1', port: prefs.inbounds.pacPort });
+      }
+      if (prefs.tun.enabled && prefs.tun.engine === 'sing-box') {
+        portChecks.push({ label: 'Clash API', host: '127.0.0.1', port: prefs.inbounds.clashApiPort });
+      }
+
+      const conflicts = await findConflictingPorts(portChecks);
+      if (!this.isCurrentAttempt(attempt)) {
+        await this.cleanupAbortedAttempt(spawnedXray, spawnedSingBox);
+        return;
+      }
+      if (conflicts.length > 0) {
+        const first = conflicts[0];
+        await this.handleConnectFailure(
+          'CONFIG_INVALID',
+          `Local ${first.label} port ${first.port} is already in use by another application (such as v2rayN). Close the other app or change inbound ports in Settings.`,
+        );
+        return;
+      }
+
       const runtimeDir = path.join(this.userDataDir, 'runtime');
       fs.mkdirSync(runtimeDir, { recursive: true });
       const xrayMode = !prefs.tun.enabled
@@ -362,17 +398,27 @@ export class CoreManager extends EventEmitter {
       });
       this.xrayProc = spawnedXray;
 
-      let earlyXrayError = '';
+      let resolveXrayClosed!: () => void;
+      xrayClosed = new Promise<void>((resolve) => {
+        resolveXrayClosed = resolve;
+      });
       spawnedXray.stdout?.on('data', (d: Buffer) => {
         const text = d.toString('utf-8');
+        earlyXrayError = appendCoreErrorSnippet(earlyXrayError, text, 'stdout');
         this.appendCoreLog('xray', 'info', text);
       });
       spawnedXray.stderr?.on('data', (d: Buffer) => {
         const text = d.toString('utf-8');
-        earlyXrayError += text;
+        earlyXrayError = appendCoreErrorSnippet(earlyXrayError, text, 'stderr');
         this.appendCoreLog('xray', 'error', text);
       });
-      spawnedXray.on('exit', (code) => {
+      spawnedXray.on('exit', () => {
+        if (this.xrayProc === spawnedXray) {
+          this.xrayProc = null;
+        }
+      });
+      spawnedXray.on('close', (code) => {
+        resolveXrayClosed();
         if (this.xrayProc === spawnedXray) {
           this.xrayProc = null;
         }
@@ -380,7 +426,7 @@ export class CoreManager extends EventEmitter {
           this.isCurrentAttempt(attempt) &&
           (this.connection.phase === 'CONNECTED' || this.connection.phase === 'CONNECTING')
         ) {
-          const msg = SecretRedactor.redact(earlyXrayError.trim()) || `Xray-core exited with code ${code ?? 'unknown'}.`;
+          const msg = formatCoreExitError(earlyXrayError, 'Xray-core', code);
           void this.handleConnectFailure(classifyError(msg), msg);
         }
       });
@@ -434,16 +480,27 @@ export class CoreManager extends EventEmitter {
           });
           this.singBoxProc = spawnedSingBox;
 
-          let earlySingBoxError = '';
+          let resolveSingBoxClosed!: () => void;
+          singBoxClosed = new Promise<void>((resolve) => {
+            resolveSingBoxClosed = resolve;
+          });
           spawnedSingBox.stdout?.on('data', (d: Buffer) => {
-            this.appendCoreLog('sing-box', 'info', d.toString('utf-8'));
+            const text = d.toString('utf-8');
+            earlySingBoxError = appendCoreErrorSnippet(earlySingBoxError, text, 'stdout');
+            this.appendCoreLog('sing-box', 'info', text);
           });
           spawnedSingBox.stderr?.on('data', (d: Buffer) => {
             const text = d.toString('utf-8');
-            earlySingBoxError += text;
+            earlySingBoxError = appendCoreErrorSnippet(earlySingBoxError, text, 'stderr');
             this.appendCoreLog('sing-box', 'error', text);
           });
-          spawnedSingBox.on('exit', (code) => {
+          spawnedSingBox.on('exit', () => {
+            if (this.singBoxProc === spawnedSingBox) {
+              this.singBoxProc = null;
+            }
+          });
+          spawnedSingBox.on('close', (code) => {
+            resolveSingBoxClosed();
             if (this.singBoxProc === spawnedSingBox) {
               this.singBoxProc = null;
             }
@@ -451,9 +508,7 @@ export class CoreManager extends EventEmitter {
               this.isCurrentAttempt(attempt) &&
               (this.connection.phase === 'CONNECTED' || this.connection.phase === 'CONNECTING')
             ) {
-              const msg =
-                SecretRedactor.redact(earlySingBoxError.trim()) ||
-                `sing-box exited with code ${code ?? 'unknown'}.`;
+              const msg = formatCoreExitError(earlySingBoxError, 'sing-box', code);
               void this.handleConnectFailure(classifyError(msg, true), msg);
             }
           });
@@ -565,11 +620,19 @@ export class CoreManager extends EventEmitter {
         errorMessage: null,
       });
     } catch (err) {
+      if (spawnedSingBox && this.singBoxProc !== spawnedSingBox) {
+        await Promise.race([singBoxClosed, new Promise<void>((r) => setTimeout(r, 500))]);
+      }
+      if (spawnedXray && this.xrayProc !== spawnedXray) {
+        await Promise.race([xrayClosed, new Promise<void>((r) => setTimeout(r, 500))]);
+      }
       if (!this.isCurrentAttempt(attempt)) {
         await this.cleanupAbortedAttempt(spawnedXray, spawnedSingBox);
         return;
       }
-      const msg = SecretRedactor.redact(err instanceof Error ? err.message : String(err));
+      const capturedCoreError = SecretRedactor.redact((earlySingBoxError || earlyXrayError).trim());
+      const rawErrMsg = SecretRedactor.redact(err instanceof Error ? err.message : String(err));
+      const msg = capturedCoreError || rawErrMsg;
       await this.handleConnectFailure(classifyError(msg, prefs.tun.enabled), msg);
     }
   }
@@ -593,6 +656,11 @@ export class CoreManager extends EventEmitter {
   }
 
   async disconnect(): Promise<void> {
+    this.reconnectCancelled = true;
+    await this.stopConnection();
+  }
+
+  private async stopConnection(): Promise<void> {
     if (this.connection.phase === 'DISCONNECTED') return;
     this.connectAttemptId++;
     this.intentionalStop = true;
@@ -612,10 +680,29 @@ export class CoreManager extends EventEmitter {
     });
   }
 
-  async reconnectIfConnected(): Promise<void> {
+  private async performReconnectStep(): Promise<void> {
+    if (this.reconnectCancelled) return;
     if (this.connection.phase === 'CONNECTED' || this.connection.phase === 'CONNECTING') {
-      await this.disconnect();
-      await this.connect();
+      await this.stopConnection();
+    }
+    if (this.reconnectCancelled) return;
+    await this.connect();
+  }
+
+  async reconnectIfConnected(): Promise<void> {
+    if (
+      this.connection.phase !== 'CONNECTED' &&
+      this.connection.phase !== 'CONNECTING' &&
+      !this.reconnecting
+    ) {
+      return;
+    }
+    this.reconnectCancelled = false;
+    this.reconnecting = true;
+    try {
+      await this.coalescedReconnect();
+    } finally {
+      this.reconnecting = false;
     }
   }
 
@@ -626,6 +713,7 @@ export class CoreManager extends EventEmitter {
   }
 
   async dispose(): Promise<void> {
+    this.reconnectCancelled = true;
     this.connectAttemptId++;
     this.intentionalStop = true;
     this.clearWatchdog();

@@ -1,4 +1,4 @@
-﻿import React, { useState } from 'react';
+﻿import React, { useEffect, useRef, useState } from 'react';
 import {
   Cpu,
   Download,
@@ -12,19 +12,79 @@ import {
   ShieldAlert,
   Sparkles,
 } from 'lucide-react';
-import type {
-  AppPreferences,
-  AppStateSnapshot,
-  CoreDownloadProgress,
-  DnsMode,
-  LanguageMode,
-  SystemProxyMode,
-  ThemeMode,
-  TunEngine,
-  TunStack,
+import {
+  DEFAULT_PREFERENCES,
+  type AppPreferences,
+  type AppStateSnapshot,
+  type CoreDownloadProgress,
+  type DnsMode,
+  type LanguageMode,
+  type SystemProxyMode,
+  type ThemeMode,
+  type TunEngine,
+  type TunStack,
 } from '@shared/types';
+import { clampMtu, parseValidPort, validateInboundPorts } from '@shared/settingsValidation';
 import { useI18n } from '../i18n';
 import { NeuSwitch, SectionHeader, StatusPill, VeyraCard } from '../components/Neumorphic';
+
+function CommitInput({
+  value,
+  onCommit,
+  type = 'text',
+  style,
+  placeholder,
+}: {
+  value: string;
+  onCommit: (next: string) => boolean | void;
+  type?: 'text' | 'number';
+  style?: React.CSSProperties;
+  placeholder?: string;
+}) {
+  const [draft, setDraft] = useState(value);
+  const skipBlurRef = useRef(false);
+
+  useEffect(() => {
+    setDraft(value);
+  }, [value]);
+
+  const commit = () => {
+    if (draft === value) return;
+    const accepted = onCommit(draft);
+    if (accepted === false) {
+      setDraft(value);
+    }
+  };
+
+  return (
+    <input
+      className="neu-input"
+      type={type}
+      style={style}
+      placeholder={placeholder}
+      value={draft}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={() => {
+        if (skipBlurRef.current) {
+          skipBlurRef.current = false;
+          return;
+        }
+        commit();
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          skipBlurRef.current = true;
+          commit();
+          e.currentTarget.blur();
+        } else if (e.key === 'Escape') {
+          skipBlurRef.current = true;
+          setDraft(value);
+          e.currentTarget.blur();
+        }
+      }}
+    />
+  );
+}
 
 export function SettingsPage({
   snapshot,
@@ -68,6 +128,24 @@ export function SettingsPage({
     } finally {
       setDownloading(false);
     }
+  };
+
+  const commitPort = (field: 'socksPort' | 'httpPort' | 'pacPort', raw: string): boolean => {
+    const parsed = parseValidPort(raw);
+    if (parsed === null) {
+      onNotify('Port must be an integer between 1024 and 65535.');
+      return false;
+    }
+    const nextInbounds = { ...preferences.inbounds, [field]: parsed };
+    const portErr = validateInboundPorts(nextInbounds);
+    if (portErr) {
+      onNotify(portErr);
+      return false;
+    }
+    if (parsed !== preferences.inbounds[field]) {
+      onUpdatePrefs({ inbounds: nextInbounds }, true);
+    }
+    return true;
   };
 
   return (
@@ -120,24 +198,28 @@ export function SettingsPage({
           </select>
         </SettingControlRow>
         <SettingControlRow title={t('settingsTunMtu')}>
-          <input
-            className="neu-input"
+          <CommitInput
             style={{ width: 110, height: 36 }}
             type="number"
-            value={preferences.tun.mtu}
-            onChange={(e) =>
-              onUpdatePrefs({ tun: { ...preferences.tun, mtu: Number(e.target.value) || 1500 } }, true)
-            }
+            value={String(preferences.tun.mtu)}
+            onCommit={(raw) => {
+              const mtu = clampMtu(raw, preferences.tun.mtu);
+              if (mtu === preferences.tun.mtu) return false;
+              onUpdatePrefs({ tun: { ...preferences.tun, mtu } }, true);
+              return true;
+            }}
           />
         </SettingControlRow>
         <SettingControlRow title={t('settingsTunIfName')}>
-          <input
-            className="neu-input"
+          <CommitInput
             style={{ width: 160, height: 36 }}
             value={preferences.tun.interfaceName}
-            onChange={(e) =>
-              onUpdatePrefs({ tun: { ...preferences.tun, interfaceName: e.target.value || 'VeyraTun' } }, true)
-            }
+            onCommit={(raw) => {
+              const interfaceName = raw.trim() || DEFAULT_PREFERENCES.tun.interfaceName;
+              if (interfaceName === preferences.tun.interfaceName) return false;
+              onUpdatePrefs({ tun: { ...preferences.tun, interfaceName } }, true);
+              return true;
+            }}
           />
         </SettingControlRow>
         <SettingSwitchRow
@@ -183,44 +265,34 @@ export function SettingsPage({
           </select>
         </SettingControlRow>
         <SettingControlRow title={t('settingsSocksPort')}>
-          <input
-            className="neu-input"
+          <CommitInput
             style={{ width: 110, height: 36 }}
             type="number"
-            value={preferences.inbounds.socksPort}
-            onChange={(e) =>
-              onUpdatePrefs({ inbounds: { ...preferences.inbounds, socksPort: Number(e.target.value) || 10808 } }, true)
-            }
+            value={String(preferences.inbounds.socksPort ?? DEFAULT_PREFERENCES.inbounds.socksPort)}
+            onCommit={(raw) => commitPort('socksPort', raw)}
           />
         </SettingControlRow>
         <SettingControlRow title={t('settingsHttpPort')}>
-          <input
-            className="neu-input"
+          <CommitInput
             style={{ width: 110, height: 36 }}
             type="number"
-            value={preferences.inbounds.httpPort}
-            onChange={(e) =>
-              onUpdatePrefs({ inbounds: { ...preferences.inbounds, httpPort: Number(e.target.value) || 10809 } }, true)
-            }
+            value={String(preferences.inbounds.httpPort ?? DEFAULT_PREFERENCES.inbounds.httpPort)}
+            onCommit={(raw) => commitPort('httpPort', raw)}
           />
         </SettingControlRow>
         <SettingControlRow title={t('settingsPacPort')}>
-          <input
-            className="neu-input"
+          <CommitInput
             style={{ width: 110, height: 36 }}
             type="number"
-            value={preferences.inbounds.pacPort}
-            onChange={(e) =>
-              onUpdatePrefs({ inbounds: { ...preferences.inbounds, pacPort: Number(e.target.value) || 10810 } }, true)
-            }
+            value={String(preferences.inbounds.pacPort ?? DEFAULT_PREFERENCES.inbounds.pacPort)}
+            onCommit={(raw) => commitPort('pacPort', raw)}
           />
         </SettingControlRow>
         <SettingControlRow title={t('settingsBypassList')}>
-          <input
-            className="neu-input"
+          <CommitInput
             style={{ width: 320, height: 36 }}
             value={preferences.systemProxyBypass}
-            onChange={(e) => onUpdatePrefs({ systemProxyBypass: e.target.value }, true)}
+            onCommit={(systemProxyBypass) => onUpdatePrefs({ systemProxyBypass }, true)}
           />
         </SettingControlRow>
         <SettingSwitchRow
@@ -250,11 +322,10 @@ export function SettingsPage({
         </SettingControlRow>
         {preferences.dnsMode === 'CUSTOM' && (
           <SettingControlRow title={t('settingsDnsCustom')}>
-            <input
-              className="neu-input"
+            <CommitInput
               style={{ width: 220, height: 36 }}
               value={preferences.customDns}
-              onChange={(e) => onUpdatePrefs({ customDns: e.target.value }, true)}
+              onCommit={(customDns) => onUpdatePrefs({ customDns }, true)}
               placeholder="1.1.1.1, 8.8.8.8"
             />
           </SettingControlRow>
@@ -270,29 +341,26 @@ export function SettingsPage({
           <div style={{ padding: '12px 18px', borderBottom: '1px solid var(--card-border)', display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10 }}>
             <label style={{ fontSize: 12 }}>
               Packets
-              <input
-                className="neu-input"
+              <CommitInput
                 style={{ height: 34, marginTop: 4 }}
                 value={preferences.fragment.packets}
-                onChange={(e) => onUpdatePrefs({ fragment: { ...preferences.fragment, packets: e.target.value } }, true)}
+                onCommit={(packets) => onUpdatePrefs({ fragment: { ...preferences.fragment, packets } }, true)}
               />
             </label>
             <label style={{ fontSize: 12 }}>
               Length
-              <input
-                className="neu-input"
+              <CommitInput
                 style={{ height: 34, marginTop: 4 }}
                 value={preferences.fragment.length}
-                onChange={(e) => onUpdatePrefs({ fragment: { ...preferences.fragment, length: e.target.value } }, true)}
+                onCommit={(length) => onUpdatePrefs({ fragment: { ...preferences.fragment, length } }, true)}
               />
             </label>
             <label style={{ fontSize: 12 }}>
               Interval (ms)
-              <input
-                className="neu-input"
+              <CommitInput
                 style={{ height: 34, marginTop: 4 }}
                 value={preferences.fragment.interval}
-                onChange={(e) => onUpdatePrefs({ fragment: { ...preferences.fragment, interval: e.target.value } }, true)}
+                onCommit={(interval) => onUpdatePrefs({ fragment: { ...preferences.fragment, interval } }, true)}
               />
             </label>
           </div>
@@ -328,11 +396,10 @@ export function SettingsPage({
           </select>
         </SettingControlRow>
         <SettingControlRow title={t('settingsDelayUrl')} last>
-          <input
-            className="neu-input"
+          <CommitInput
             style={{ width: 290, height: 36 }}
             value={preferences.delayTestUrl}
-            onChange={(e) => onUpdatePrefs({ delayTestUrl: e.target.value })}
+            onCommit={(delayTestUrl) => onUpdatePrefs({ delayTestUrl })}
           />
         </SettingControlRow>
       </VeyraCard>
@@ -445,7 +512,7 @@ export function SettingsPage({
       <VeyraCard>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 }}>
           <Cpu size={18} color="var(--accent-idle)" />
-          <strong style={{ fontSize: 15 }}>Veyra for Windows v0.1.1</strong>
+          <strong style={{ fontSize: 15 }}>Veyra for Windows v0.1.2</strong>
         </div>
         <p style={{ margin: 0, fontSize: 13, color: 'var(--text-secondary)', lineHeight: 1.6 }}>
           {t('aboutBody')}

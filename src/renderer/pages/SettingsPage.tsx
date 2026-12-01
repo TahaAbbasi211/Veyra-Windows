@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+﻿import React, { useState } from 'react';
 import {
   Cpu,
   Download,
@@ -445,7 +445,7 @@ export function SettingsPage({
       <VeyraCard>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 }}>
           <Cpu size={18} color="var(--accent-idle)" />
-          <strong style={{ fontSize: 15 }}>Veyra for Windows v1.0.0</strong>
+          <strong style={{ fontSize: 15 }}>Veyra for Windows v0.1.0</strong>
         </div>
         <p style={{ margin: 0, fontSize: 13, color: 'var(--text-secondary)', lineHeight: 1.6 }}>
           {t('aboutBody')}

@@ -21,7 +21,7 @@ import { PacServer } from '../windows/pacServer';
 import { applyWindowsProxy, clearWindowsProxy, readWindowsProxySnapshot, restoreWindowsProxySnapshot, type WindowsProxySnapshot } from '../windows/systemProxy';
 import { createIdempotentRunner, runProxyCleanup } from './cleanupRunner';
 import { deriveActiveCore } from './coreState';
-import { appendCoreErrorSnippet, findConflictingPorts, formatCoreExitError } from './portCheck';
+import { appendCoreErrorSnippet, buildInboundPortChecks, findConflictingPorts, formatCoreExitError, isLegacyDefaultInbounds, MODERN_INBOUND_PORTS } from './portCheck';
 import type { VeyraStore } from '../store';
 
 /**
@@ -260,7 +260,7 @@ export class CoreManager extends EventEmitter {
       return;
     }
 
-    const prefs = this.store.getPreferences();
+    let prefs = this.store.getPreferences();
     if (prefs.tun.enabled && !this.isAdmin) {
       this.updateConnection({
         phase: 'ERROR',
@@ -335,9 +335,9 @@ export class CoreManager extends EventEmitter {
 
     this.watchdogTimer = setTimeout(() => {
       if (this.isCurrentAttempt(attempt, 'CONNECTING')) {
-        void this.handleConnectFailure('TIMEOUT', 'Connection timed out after 20 seconds.');
+        void this.handleConnectFailure('TIMEOUT', 'Connection timed out after 30 seconds.');
       }
-    }, 20000);
+    }, 30000);
 
     let spawnedXray: ChildProcess | null = null;
     let spawnedSingBox: ChildProcess | null = null;
@@ -347,23 +347,28 @@ export class CoreManager extends EventEmitter {
     let singBoxClosed: Promise<void> = Promise.resolve();
 
     try {
-      const listenAddr = prefs.inbounds.allowLan ? '0.0.0.0' : '127.0.0.1';
-      const portChecks = [
-        { label: 'SOCKS', host: listenAddr, port: prefs.inbounds.socksPort },
-        { label: 'HTTP', host: listenAddr, port: prefs.inbounds.httpPort },
-        { label: 'Xray API', host: '127.0.0.1', port: prefs.inbounds.apiPort },
-      ];
-      if (!prefs.tun.enabled && prefs.systemProxyMode === 'pac') {
-        portChecks.push({ label: 'PAC', host: '127.0.0.1', port: prefs.inbounds.pacPort });
-      }
-      if (prefs.tun.enabled && prefs.tun.engine === 'sing-box') {
-        portChecks.push({ label: 'Clash API', host: '127.0.0.1', port: prefs.inbounds.clashApiPort });
-      }
-
-      const conflicts = await findConflictingPorts(portChecks);
+      let conflicts = await findConflictingPorts(buildInboundPortChecks(prefs));
       if (!this.isCurrentAttempt(attempt)) {
         await this.cleanupAbortedAttempt(spawnedXray, spawnedSingBox);
         return;
+      }
+      if (conflicts.length > 0 && isLegacyDefaultInbounds(prefs.inbounds)) {
+        const migratedInbounds = { ...prefs.inbounds, ...MODERN_INBOUND_PORTS };
+        const migratedPrefs = { ...prefs, inbounds: migratedInbounds };
+        const migratedConflicts = await findConflictingPorts(buildInboundPortChecks(migratedPrefs));
+        if (!this.isCurrentAttempt(attempt)) {
+          await this.cleanupAbortedAttempt(spawnedXray, spawnedSingBox);
+          return;
+        }
+        if (migratedConflicts.length === 0) {
+          prefs = this.store.updatePreferences({ inbounds: migratedInbounds });
+          conflicts = [];
+          this.appendCoreLog(
+            'veyra',
+            'warning',
+            'Legacy local ports (10808–10811) are in use by another app. Automatically migrated Veyra ports to 20808–20811.',
+          );
+        }
       }
       if (conflicts.length > 0) {
         const first = conflicts[0];
@@ -387,6 +392,13 @@ export class CoreManager extends EventEmitter {
         preferences: prefs,
         geoDataAvailable: geoAvailable,
       });
+      if (prefs.allowInsecureGlobal) {
+        this.appendCoreLog(
+          'veyra',
+          'warning',
+          'Xray-core 26+ removed allowInsecure; ignoring global Allow Insecure to prevent core crash (use pcs/vcn in share links for custom certificates).',
+        );
+      }
       const xrayCfgPath = path.join(runtimeDir, 'xray-config.json');
       fs.writeFileSync(xrayCfgPath, JSON.stringify(xrayCfg, null, 2), 'utf-8');
 
@@ -431,12 +443,11 @@ export class CoreManager extends EventEmitter {
         }
       });
 
-      await waitForTcpPort(
-        '127.0.0.1',
-        prefs.inbounds.socksPort,
-        8000,
-        () => this.xrayProc !== spawnedXray || !this.isCurrentAttempt(attempt),
-      );
+      const xrayPortAbort = () => this.xrayProc !== spawnedXray || !this.isCurrentAttempt(attempt);
+      await Promise.all([
+        waitForTcpPort('127.0.0.1', prefs.inbounds.socksPort, 8000, xrayPortAbort),
+        waitForTcpPort('127.0.0.1', prefs.inbounds.httpPort, 8000, xrayPortAbort),
+      ]);
       if (!this.isCurrentAttempt(attempt)) {
         await this.cleanupAbortedAttempt(spawnedXray, spawnedSingBox);
         return;
@@ -470,7 +481,7 @@ export class CoreManager extends EventEmitter {
               'sing-box.exe not found in bin directory. Download cores or place sing-box.exe in resources/bin.',
             );
           }
-          const launch = buildSingBoxLaunch(prefs, binDir, runtimeDir);
+          const launch = buildSingBoxLaunch(prefs, binDir, runtimeDir, server.host);
           fs.writeFileSync(launch.configPath, JSON.stringify(launch.config, null, 2), 'utf-8');
           this.appendCoreLog('veyra', 'info', `Starting sing-box TUN (${prefs.tun.stack}) for ${server.name}`);
           spawnedSingBox = spawn(launch.exe, launch.args, {
@@ -526,16 +537,16 @@ export class CoreManager extends EventEmitter {
             await this.cleanupAbortedAttempt(spawnedXray, spawnedSingBox);
             return;
           }
-          this.startXrayStatsPolling(xrayExe, binDir, prefs.inbounds.apiPort);
           tunActive = true;
         } else {
           // xray-tun: Xray handles TUN directly.
-          this.startXrayStatsPolling(xrayExe, binDir, prefs.inbounds.apiPort);
           tunActive = true;
         }
       } else {
-        // Proxy mode (no TUN): apply Windows system proxy.
-        if (!this.store.getData().proxyAppliedByVeyra) {
+        const appliesProxy = prefs.systemProxyMode === 'pac' || prefs.systemProxyMode === 'set';
+
+        // Proxy mode (no TUN): capture snapshot only when Veyra is about to modify Windows proxy.
+        if (appliesProxy && !this.store.getData().proxyAppliedByVeyra) {
           try {
             const snapshot = await readWindowsProxySnapshot();
             if (!this.isCurrentAttempt(attempt)) {
@@ -578,8 +589,16 @@ export class CoreManager extends EventEmitter {
             return;
           }
           systemProxyActive = true;
+        } else if (prefs.systemProxyMode === 'clear' || prefs.systemProxyMode === 'off') {
+          await clearWindowsProxy();
+          this.store.setProxySnapshot(null);
+          this.store.setProxyAppliedByVeyra(false);
+          if (!this.isCurrentAttempt(attempt)) {
+            await this.cleanupAbortedAttempt(spawnedXray, spawnedSingBox);
+            return;
+          }
         } else {
-          // off / clear / unchanged: ensure any previously applied proxy is restored.
+          // unchanged: restore only if Veyra previously applied a proxy; otherwise leave registry untouched.
           if (this.store.getData().proxyAppliedByVeyra) {
             const snapshot = this.store.getData().proxySnapshot as WindowsProxySnapshot | null | undefined;
             try {
@@ -603,6 +622,7 @@ export class CoreManager extends EventEmitter {
         return;
       }
 
+      this.startXrayStatsPolling(xrayExe, binDir, prefs.inbounds.apiPort);
       const activeCore = deriveActiveCore({
         xrayRunning: this.xrayProc !== null,
         singBoxRunning: this.singBoxProc !== null,
@@ -770,6 +790,10 @@ export class CoreManager extends EventEmitter {
   }
 
   private startXrayStatsPolling(xrayExe: string, binDir: string, apiPort: number): void {
+    if (this.statsInterval) {
+      clearInterval(this.statsInterval);
+      this.statsInterval = null;
+    }
     this.statsInterval = setInterval(() => {
       if (!this.xrayProc || this.connection.phase !== 'CONNECTED') return;
       execFile(

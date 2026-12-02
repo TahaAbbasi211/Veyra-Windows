@@ -1,3 +1,4 @@
+import net from 'node:net';
 import type { AppPreferences, RoutingRule } from '@shared/types';
 
 /**
@@ -6,11 +7,14 @@ import type { AppPreferences, RoutingRule } from '@shared/types';
  * DNS hijack, anti-loop protection, Clash API live traffic stats, and Windows
  * per-app process split tunneling.
  */
-export function buildSingBoxTunConfig(prefs: AppPreferences): Record<string, unknown> {
+export function buildSingBoxTunConfig(prefs: AppPreferences, serverHost?: string): Record<string, unknown> {
   const remoteDns = resolveSingBoxRemoteDns(prefs);
   const address = prefs.ipv6Enabled
     ? ['172.19.0.1/30', 'fdfe:dcba:9876::1/126']
     : ['172.19.0.1/30'];
+
+  const cleanServerHost = serverHost?.trim().replace(/^\[|\]$/g, '') ?? '';
+  const serverIpVer = cleanServerHost ? net.isIP(cleanServerHost) : 0;
 
   const rules: Record<string, unknown>[] = [];
 
@@ -21,6 +25,23 @@ export function buildSingBoxTunConfig(prefs: AppPreferences): Record<string, unk
     });
   }
 
+  // Prevent routing and DNS hijack loops BEFORE hijack-dns by bypassing proxy cores
+  // and the VPN server host itself.
+  rules.push({
+    process_name: ['xray.exe', 'sing-box.exe', 'Veyra.exe', 'electron.exe'],
+    outbound: 'direct',
+  });
+
+  if (cleanServerHost) {
+    if (serverIpVer === 4) {
+      rules.push({ ip_cidr: [`${cleanServerHost}/32`], outbound: 'direct' });
+    } else if (serverIpVer === 6) {
+      rules.push({ ip_cidr: [`${cleanServerHost}/128`], outbound: 'direct' });
+    } else {
+      rules.push({ domain: [cleanServerHost], outbound: 'direct' });
+    }
+  }
+
   if (prefs.tun.dnsHijack) {
     rules.push({
       type: 'logical',
@@ -29,12 +50,6 @@ export function buildSingBoxTunConfig(prefs: AppPreferences): Record<string, unk
       action: 'hijack-dns',
     });
   }
-
-  // Prevent routing loops by bypassing our own proxy cores and Electron wrapper
-  rules.push({
-    process_name: ['xray.exe', 'sing-box.exe', 'Veyra.exe', 'electron.exe'],
-    outbound: 'direct',
-  });
 
   if (prefs.bypassLan) {
     rules.push({
@@ -78,6 +93,28 @@ export function buildSingBoxTunConfig(prefs: AppPreferences): Record<string, unk
     finalOutbound = 'direct';
   }
 
+  const dnsRules: Record<string, unknown>[] = [];
+  if (cleanServerHost && serverIpVer === 0) {
+    dnsRules.push({
+      domain: [cleanServerHost],
+      action: 'route',
+      server: 'dns-local',
+    });
+  }
+  if (prefs.routingPreset === 'bypass_ir') {
+    dnsRules.push({
+      domain_suffix: ['.ir'],
+      action: 'route',
+      server: 'dns-local',
+    });
+  } else if (prefs.routingPreset === 'bypass_cn') {
+    dnsRules.push({
+      domain_suffix: ['.cn'],
+      action: 'route',
+      server: 'dns-local',
+    });
+  }
+
   return {
     log: {
       level: 'warn',
@@ -91,6 +128,7 @@ export function buildSingBoxTunConfig(prefs: AppPreferences): Record<string, unk
           type: 'local',
         },
       ],
+      ...(dnsRules.length > 0 ? { rules: dnsRules } : {}),
       final: 'dns-remote',
       strategy: prefs.ipv6Enabled ? 'prefer_ipv4' : 'ipv4_only',
     },
@@ -146,12 +184,30 @@ function resolveSingBoxRemoteDns(prefs: AppPreferences): Record<string, unknown>
         .split(/[,;\s]+/)
         .map((s) => s.trim())
         .find(Boolean);
-      const ip = first && /^\d+\.\d+\.\d+\.\d+$/.test(first) ? first : '1.1.1.1';
-      return { tag: 'dns-remote', type: 'udp', server: ip, server_port: 53, detour: 'proxy' };
+      if (first && /^https:\/\//i.test(first)) {
+        try {
+          const url = new URL(first);
+          const bareHost = url.hostname.replace(/^\[|\]$/g, '');
+          return {
+            tag: 'dns-remote',
+            type: 'https',
+            server: bareHost,
+            server_port: Number(url.port) || 443,
+            ...(url.pathname && url.pathname !== '/' ? { path: url.pathname } : {}),
+            ...(net.isIP(bareHost) === 0 ? { domain_resolver: 'dns-local' } : {}),
+            detour: 'proxy',
+          };
+        } catch {
+          // fall back to TCP IP below
+        }
+      }
+      const candidate = first ? first.replace(/^(?:tcp|udp):\/\//i, '').replace(/^\[|\]$/g, '') : '';
+      const ip = candidate && net.isIP(candidate) !== 0 ? candidate : '1.1.1.1';
+      return { tag: 'dns-remote', type: 'tcp', server: ip, server_port: 53, detour: 'proxy' };
     }
     case 'AUTOMATIC':
     default:
-      return { tag: 'dns-remote', type: 'udp', server: '1.1.1.1', server_port: 53, detour: 'proxy' };
+      return { tag: 'dns-remote', type: 'tcp', server: '1.1.1.1', server_port: 53, detour: 'proxy' };
   }
 }
 

@@ -1,7 +1,7 @@
 {
   "name": "veyra-windows",
   "productName": "Veyra",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "license": "MPL-2.0",
   "description": "Veyra VPN for Windows — Private community Xray-core & sing-box client with Wintun TUN Mode",
   "author": "Veyra Community",

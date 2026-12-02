@@ -1,10 +1,15 @@
 import net from 'node:net';
 import { describe, it, expect } from 'vitest';
+import { DEFAULT_PREFERENCES } from '@shared/types';
 import {
   appendCoreErrorSnippet,
+  buildInboundPortChecks,
   checkLocalPortAvailable,
   findConflictingPorts,
   formatCoreExitError,
+  isLegacyDefaultInbounds,
+  LEGACY_INBOUND_PORTS,
+  MODERN_INBOUND_PORTS,
 } from '../src/main/core/portCheck';
 
 function listenEphemeral(host = '127.0.0.1'): Promise<{ server: net.Server; port: number }> {
@@ -80,5 +85,37 @@ describe('portCheck', () => {
     expect(capped.length).toBe(100);
 
     expect(formatCoreExitError('   ', 'Xray-core', 42)).toBe('Xray-core exited with code 42.');
+  });
+
+  it('identifies legacy default 10808-10811 inbounds and builds mode-specific port checks', () => {
+    expect(isLegacyDefaultInbounds(LEGACY_INBOUND_PORTS)).toBe(true);
+    expect(isLegacyDefaultInbounds(MODERN_INBOUND_PORTS)).toBe(false);
+    expect(isLegacyDefaultInbounds({ ...LEGACY_INBOUND_PORTS, socksPort: 10818 })).toBe(false);
+
+    const setChecks = buildInboundPortChecks({
+      ...DEFAULT_PREFERENCES,
+      systemProxyMode: 'set',
+      tun: { ...DEFAULT_PREFERENCES.tun, enabled: false },
+    });
+    expect(setChecks.map((c) => c.label)).toEqual(['SOCKS', 'HTTP', 'Xray API']);
+
+    const pacChecks = buildInboundPortChecks({
+      ...DEFAULT_PREFERENCES,
+      systemProxyMode: 'pac',
+      tun: { ...DEFAULT_PREFERENCES.tun, enabled: false },
+    });
+    expect(pacChecks.map((c) => c.label)).toEqual(['SOCKS', 'HTTP', 'Xray API', 'PAC']);
+
+    const sbTunChecks = buildInboundPortChecks({
+      ...DEFAULT_PREFERENCES,
+      tun: { ...DEFAULT_PREFERENCES.tun, enabled: true, engine: 'sing-box' },
+    });
+    expect(sbTunChecks.map((c) => c.label)).toEqual(['SOCKS', 'HTTP', 'Xray API', 'Clash API']);
+
+    const xrayTunChecks = buildInboundPortChecks({
+      ...DEFAULT_PREFERENCES,
+      tun: { ...DEFAULT_PREFERENCES.tun, enabled: true, engine: 'xray' },
+    });
+    expect(xrayTunChecks.map((c) => c.label)).toEqual(['SOCKS', 'HTTP', 'Xray API']);
   });
 });

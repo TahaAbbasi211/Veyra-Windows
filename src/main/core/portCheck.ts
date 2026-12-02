@@ -1,5 +1,6 @@
 import net from 'node:net';
 import { SecretRedactor } from '@shared/secretRedactor';
+import type { AppPreferences, InboundSettings } from '@shared/types';
 
 export interface LocalPortCheck {
   label: string;
@@ -10,6 +11,49 @@ export interface LocalPortCheck {
 export interface PortConflict {
   label: string;
   port: number;
+}
+
+export const LEGACY_INBOUND_PORTS = {
+  socksPort: 10808,
+  httpPort: 10809,
+  pacPort: 10810,
+  apiPort: 10811,
+} as const;
+
+export const MODERN_INBOUND_PORTS = {
+  socksPort: 20808,
+  httpPort: 20809,
+  pacPort: 20810,
+  apiPort: 20811,
+} as const;
+
+export function isLegacyDefaultInbounds(
+  inbounds: Pick<InboundSettings, 'socksPort' | 'httpPort' | 'pacPort' | 'apiPort'>,
+): boolean {
+  return (
+    inbounds.socksPort === LEGACY_INBOUND_PORTS.socksPort &&
+    inbounds.httpPort === LEGACY_INBOUND_PORTS.httpPort &&
+    inbounds.pacPort === LEGACY_INBOUND_PORTS.pacPort &&
+    inbounds.apiPort === LEGACY_INBOUND_PORTS.apiPort
+  );
+}
+
+export function buildInboundPortChecks(
+  prefs: Pick<AppPreferences, 'inbounds' | 'tun' | 'systemProxyMode'>,
+): LocalPortCheck[] {
+  const listenAddr = prefs.inbounds.allowLan ? '0.0.0.0' : '127.0.0.1';
+  const checks: LocalPortCheck[] = [
+    { label: 'SOCKS', host: listenAddr, port: prefs.inbounds.socksPort },
+    { label: 'HTTP', host: listenAddr, port: prefs.inbounds.httpPort },
+    { label: 'Xray API', host: '127.0.0.1', port: prefs.inbounds.apiPort },
+  ];
+  if (!prefs.tun.enabled && prefs.systemProxyMode === 'pac') {
+    checks.push({ label: 'PAC', host: '127.0.0.1', port: prefs.inbounds.pacPort });
+  }
+  if (prefs.tun.enabled && prefs.tun.engine === 'sing-box') {
+    checks.push({ label: 'Clash API', host: '127.0.0.1', port: prefs.inbounds.clashApiPort });
+  }
+  return checks;
 }
 
 /**

@@ -19,8 +19,9 @@ export function buildSingBoxLaunch(
   prefs: AppPreferences,
   binDir: string,
   runtimeDir: string,
+  serverHost?: string,
 ): SingBoxLaunchResult {
-  const config = buildSingBoxTunConfig(prefs);
+  const config = buildSingBoxTunConfig(prefs, serverHost);
   const configPath = path.join(runtimeDir, 'sing-box-config.json');
   const exe = path.join(binDir, 'sing-box.exe');
   const args = ['run', '-c', configPath];

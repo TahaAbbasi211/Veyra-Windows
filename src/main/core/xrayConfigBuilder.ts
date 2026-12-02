@@ -1,3 +1,4 @@
+import net from 'node:net';
 import { ProxyLinkParser, type ParsedProxy } from '@shared/proxyLinkParser';
 import type { AppPreferences, DnsMode, RoutingRule, Server } from '@shared/types';
 
@@ -23,6 +24,14 @@ const PRIVATE_IP_CIDRS = [
   'fe80::/10',
 ];
 
+function stripBrackets(host: string): string {
+  return host.trim().replace(/^\[|\]$/g, '');
+}
+
+function isIpLiteral(host: string): boolean {
+  return net.isIP(stripBrackets(host)) !== 0;
+}
+
 export function dnsServersForMode(mode: DnsMode, customDns: string): string[] {
   switch (mode) {
     case 'CLOUDFLARE':
@@ -42,6 +51,86 @@ export function dnsServersForMode(mode: DnsMode, customDns: string): string[] {
     default:
       return ['1.1.1.1', '8.8.8.8'];
   }
+}
+
+function tunAdapterDnsIps(mode: DnsMode, customDns: string): string[] {
+  const ips = dnsServersForMode(mode, customDns)
+    .map(stripBrackets)
+    .filter((s) => isIpLiteral(s));
+  return ips.length > 0 ? ips : ['1.1.1.1', '8.8.8.8'];
+}
+
+function resolveRemoteXrayDns(mode: DnsMode, customDns: string): string[] {
+  switch (mode) {
+    case 'CLOUDFLARE':
+      return ['https://1.1.1.1/dns-query', 'tcp://1.0.0.1'];
+    case 'GOOGLE':
+      return ['https://8.8.8.8/dns-query', 'tcp://8.8.4.4'];
+    case 'ADGUARD':
+      return ['https://94.140.14.14/dns-query', 'tcp://94.140.15.15'];
+    case 'CUSTOM': {
+      const rawItems = customDns
+        .split(/[,;\s]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const mapped: string[] = [];
+      for (const item of rawItems) {
+        if (item.includes('://') || item.toLowerCase() === 'localhost') {
+          mapped.push(item);
+        } else if (isIpLiteral(item)) {
+          const bare = stripBrackets(item);
+          mapped.push(`tcp://${bare.includes(':') ? `[${bare}]` : bare}`);
+        }
+      }
+      return mapped.length > 0 ? mapped : ['https://1.1.1.1/dns-query', 'tcp://8.8.8.8'];
+    }
+    case 'AUTOMATIC':
+    default:
+      return ['https://1.1.1.1/dns-query', 'tcp://8.8.8.8'];
+  }
+}
+
+function buildXrayDnsServers(
+  mode: XrayBuildMode,
+  proxy: ParsedProxy,
+  prefs: AppPreferences,
+  geoAvailable: boolean,
+): unknown[] {
+  const servers: unknown[] = [];
+
+  if (!isIpLiteral(proxy.host)) {
+    if (mode === 'xray-tun') {
+      servers.push(
+        { address: 'tcp+local://1.1.1.1', domains: [`full:${proxy.host}`] },
+        { address: 'tcp+local://8.8.8.8', domains: [`full:${proxy.host}`], skipFallback: true },
+      );
+    } else {
+      servers.push({
+        address: 'localhost',
+        domains: [`full:${proxy.host}`],
+        skipFallback: true,
+      });
+    }
+  }
+
+  if (mode !== 'xray-tun') {
+    if (prefs.routingPreset === 'bypass_ir') {
+      servers.push({
+        address: 'localhost',
+        domains: geoAvailable ? ['geosite:category-ir', 'regexp:.*\\.ir$'] : ['regexp:.*\\.ir$'],
+        skipFallback: true,
+      });
+    } else if (prefs.routingPreset === 'bypass_cn') {
+      servers.push({
+        address: 'localhost',
+        domains: geoAvailable ? ['geosite:cn', 'regexp:.*\\.cn$'] : ['regexp:.*\\.cn$'],
+        skipFallback: true,
+      });
+    }
+  }
+
+  servers.push(...resolveRemoteXrayDns(prefs.dnsMode, prefs.customDns));
+  return servers;
 }
 
 export function buildXrayConfig(server: Server, options: XrayBuildOptions): Record<string, unknown> {
@@ -81,7 +170,7 @@ export function buildXrayConfig(server: Server, options: XrayBuildOptions): Reco
     });
   } else {
     if (options.mode === 'xray-tun') {
-      const dnsServers = dnsServersForMode(prefs.dnsMode, prefs.customDns);
+      const dnsServers = tunAdapterDnsIps(prefs.dnsMode, prefs.customDns);
       inbounds.push({
         tag: 'tun-in',
         protocol: 'tun',
@@ -147,9 +236,22 @@ export function buildXrayConfig(server: Server, options: XrayBuildOptions): Reco
 
   const outbounds: Record<string, unknown>[] = [
     buildProxyOutbound(proxy, prefs, useFragment),
-    { tag: 'direct', protocol: 'freedom', settings: { domainStrategy: 'UseIP' } },
+    {
+      tag: 'direct',
+      protocol: 'freedom',
+      settings: {},
+      streamSettings: {
+        sockopt: {
+          domainStrategy: prefs.ipv6Enabled ? 'UseIP' : 'UseIPv4',
+        },
+      },
+    },
     { tag: 'block', protocol: 'blackhole', settings: {} },
   ];
+
+  if (!isProbe && options.mode === 'xray-tun' && prefs.tun.dnsHijack) {
+    outbounds.push({ tag: 'dns-out', protocol: 'dns' });
+  }
 
   if (useFragment) {
     outbounds.push({
@@ -179,6 +281,27 @@ export function buildXrayConfig(server: Server, options: XrayBuildOptions): Reco
       inboundTag: ['api'],
       outboundTag: 'api',
     });
+    if (isIpLiteral(proxy.host)) {
+      rules.push({
+        type: 'field',
+        ip: [stripBrackets(proxy.host)],
+        outboundTag: 'direct',
+      });
+    } else {
+      rules.push({
+        type: 'field',
+        domain: [`full:${proxy.host}`],
+        outboundTag: 'direct',
+      });
+    }
+    if (options.mode === 'xray-tun' && prefs.tun.dnsHijack) {
+      rules.push({
+        type: 'field',
+        inboundTag: ['tun-in'],
+        port: 53,
+        outboundTag: 'dns-out',
+      });
+    }
   }
 
   if (prefs.blockAds && geoAvailable) {
@@ -226,12 +349,19 @@ export function buildXrayConfig(server: Server, options: XrayBuildOptions): Reco
     }
   }
 
+  const hasCustomIpOrGeoIpRule = prefs.routingRules.some(
+    (r) => r.enabled && (r.matchType === 'ip_cidr' || (r.matchType === 'geoip' && geoAvailable)),
+  );
+  const needsIpResolution =
+    !isProbe &&
+    (prefs.routingPreset === 'bypass_ir' || prefs.routingPreset === 'bypass_cn' || hasCustomIpOrGeoIpRule);
+
   const root: Record<string, unknown> = {
     log: { loglevel: 'warning' },
     inbounds,
     outbounds,
     routing: {
-      domainStrategy: geoAvailable ? 'IPIfNonMatch' : 'AsIs',
+      domainStrategy: needsIpResolution ? 'IPIfNonMatch' : 'AsIs',
       rules,
     },
   };
@@ -257,7 +387,7 @@ export function buildXrayConfig(server: Server, options: XrayBuildOptions): Reco
       },
     };
     root.dns = {
-      servers: dnsServersForMode(prefs.dnsMode, prefs.customDns),
+      servers: buildXrayDnsServers(options.mode, proxy, prefs, geoAvailable),
     };
   }
 
@@ -268,6 +398,7 @@ export function buildXrayConfig(server: Server, options: XrayBuildOptions): Reco
 export function buildXrayBatchProbeConfig(
   servers: Server[],
   basePort = 21100,
+  options?: { allowInsecureGlobal?: boolean; defaultFingerprint?: string },
 ): Record<string, unknown> {
   const inbounds: Record<string, unknown>[] = [];
   const outbounds: Record<string, unknown>[] = [];
@@ -288,8 +419,8 @@ export function buildXrayBatchProbeConfig(
     const out = buildProxyOutbound(
       parsed,
       {
-        allowInsecureGlobal: false,
-        defaultFingerprint: 'chrome',
+        allowInsecureGlobal: options?.allowInsecureGlobal ?? false,
+        defaultFingerprint: options?.defaultFingerprint ?? 'chrome',
         mux: { enabled: false, concurrency: 8 },
       } as AppPreferences,
       false,
@@ -353,12 +484,36 @@ function mapUserRuleToXray(rule: RoutingRule, geoAvailable: boolean): Record<str
   }
 }
 
+function resolveXrayNetwork(proxy: ParsedProxy): { network: string; isH2: boolean } {
+  if (proxy.protocol === 'HYSTERIA2') {
+    return { network: 'hysteria', isH2: false };
+  }
+  const t = proxy.transport.toLowerCase();
+  if (t === 'http' || t === 'h2') return { network: 'xhttp', isH2: true };
+  if (t === 'httpupgrade') return { network: 'httpupgrade', isH2: false };
+  if (t === 'xhttp' || t === 'splithttp') return { network: 'xhttp', isH2: false };
+  if (t === 'grpc' || t === 'gun') return { network: 'grpc', isH2: false };
+  if (t === 'ws' || t === 'websocket') return { network: 'ws', isH2: false };
+  if (t === 'kcp' || t === 'mkcp') return { network: 'kcp', isH2: false };
+  if (t === 'tcp' || t === 'raw' || t === '') return { network: 'tcp', isH2: false };
+  throw new Error(`The transport '${proxy.transport}' is not supported by this client.`);
+}
+
 function buildProxyOutbound(
   proxy: ParsedProxy,
   prefs: Pick<AppPreferences, 'allowInsecureGlobal' | 'defaultFingerprint' | 'mux'>,
   useFragment: boolean,
 ): Record<string, unknown> {
   const outbound: Record<string, unknown> = { tag: 'proxy' };
+  const resolved = proxy.protocol !== 'WIREGUARD' ? resolveXrayNetwork(proxy) : null;
+  const sec = proxy.security.toLowerCase();
+  const effectiveFlow =
+    proxy.protocol === 'VLESS' &&
+    resolved?.network === 'tcp' &&
+    (sec === 'tls' || sec === 'reality') &&
+    proxy.flow?.trim()
+      ? proxy.flow.trim()
+      : '';
 
   switch (proxy.protocol) {
     case 'VLESS': {
@@ -368,7 +523,7 @@ function buildProxyOutbound(
         encryption: proxy.method || 'none',
         level: USER_LEVEL,
       };
-      if (proxy.flow && proxy.flow.trim()) user.flow = proxy.flow;
+      if (effectiveFlow) user.flow = effectiveFlow;
       outbound.settings = {
         vnext: [{ address: proxy.host, port: proxy.port, users: [user] }],
       };
@@ -499,7 +654,7 @@ function buildProxyOutbound(
     prefs.mux?.enabled &&
     proxy.protocol !== 'WIREGUARD' &&
     proxy.protocol !== 'HYSTERIA2' &&
-    !(proxy.protocol === 'VLESS' && proxy.flow?.includes('vision'));
+    !(proxy.protocol === 'VLESS' && effectiveFlow.includes('vision'));
 
   if (canMux) {
     outbound.mux = {
@@ -516,57 +671,51 @@ function buildStreamSettings(
   prefs: Pick<AppPreferences, 'allowInsecureGlobal' | 'defaultFingerprint'>,
 ): Record<string, unknown> {
   const stream: Record<string, unknown> = {};
-  let network: string;
-
-  if (proxy.protocol === 'HYSTERIA2') {
-    network = 'hysteria';
-  } else {
-    const t = proxy.transport.toLowerCase();
-    if (t === 'http' || t === 'h2') network = 'h2';
-    else if (t === 'httpupgrade') network = 'httpupgrade';
-    else if (t === 'xhttp' || t === 'splithttp') network = 'xhttp';
-    else if (t === 'grpc' || t === 'gun') network = 'grpc';
-    else if (t === 'ws' || t === 'websocket') network = 'ws';
-    else if (t === 'kcp' || t === 'mkcp') network = 'kcp';
-    else if (t === 'tcp' || t === 'raw' || t === '') network = 'tcp';
-    else throw new Error(`The transport '${proxy.transport}' is not supported by this client.`);
-  }
+  const { network, isH2 } = resolveXrayNetwork(proxy);
 
   stream.network = network;
 
   switch (network) {
     case 'tcp':
       if (proxy.headerType?.toLowerCase() === 'http') {
+        const paths = (proxy.path || '/')
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const hosts = (proxy.hostHeader || proxy.host)
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
         stream.tcpSettings = {
           header: {
             type: 'http',
             request: {
-              path: [proxy.path || '/'],
-              headers: { Host: [proxy.hostHeader || proxy.host] },
+              path: paths.length > 0 ? paths : ['/'],
+              headers: { Host: hosts.length > 0 ? hosts : [proxy.host] },
             },
           },
         };
       }
       break;
-    case 'ws':
-      stream.wsSettings = {
+    case 'ws': {
+      const wsHost = proxy.hostHeader || proxy.sni || (!isIpLiteral(proxy.host) ? proxy.host : '');
+      const ws: Record<string, unknown> = {
         path: proxy.path || '/',
-        headers: { Host: proxy.hostHeader || proxy.sni || proxy.host },
       };
+      if (wsHost) ws.host = wsHost;
+      stream.wsSettings = ws;
       break;
-    case 'grpc':
-      stream.grpcSettings = {
+    }
+    case 'grpc': {
+      const grpc: Record<string, unknown> = {
         serviceName: proxy.serviceName || proxy.path || '',
-        authority: proxy.hostHeader || proxy.sni || proxy.host,
         multiMode: proxy.mode?.toLowerCase() === 'multi',
       };
+      const auth = proxy.authority || proxy.hostHeader;
+      if (auth) grpc.authority = auth;
+      stream.grpcSettings = grpc;
       break;
-    case 'h2':
-      stream.httpSettings = {
-        path: proxy.path || '/',
-        host: [proxy.hostHeader || proxy.sni || proxy.host],
-      };
-      break;
+    }
     case 'httpupgrade':
       stream.httpupgradeSettings = {
         path: proxy.path || '/',
@@ -578,7 +727,11 @@ function buildStreamSettings(
         path: proxy.path || '/',
         host: proxy.hostHeader || proxy.sni || proxy.host,
       };
-      if (proxy.mode) xhttp.mode = proxy.mode;
+      if (isH2) {
+        xhttp.mode = 'stream-one';
+      } else if (proxy.mode) {
+        xhttp.mode = proxy.mode;
+      }
       if (proxy.extra) {
         try {
           xhttp.extra = JSON.parse(proxy.extra);
@@ -606,7 +759,7 @@ function buildStreamSettings(
     }
     case 'hysteria': {
       stream.security = 'tls';
-      stream.tlsSettings = buildTlsSettings(proxy, prefs, 'h3');
+      stream.tlsSettings = buildTlsSettings(proxy, prefs, 'h3', false);
       stream.hysteriaSettings = {
         version: 2,
         auth: proxy.credential,
@@ -629,19 +782,31 @@ function buildStreamSettings(
     const sec = proxy.security.toLowerCase();
     if (sec === 'tls') {
       stream.security = 'tls';
-      stream.tlsSettings = buildTlsSettings(proxy, prefs);
+      stream.tlsSettings = buildTlsSettings(proxy, prefs, isH2 ? 'h2' : undefined);
     } else if (sec === 'reality') {
       if (!proxy.publicKey) {
         throw new Error('This Reality server is missing its public key (pbk).');
       }
       stream.security = 'reality';
-      stream.realitySettings = {
+      const rawFp = proxy.fingerprint?.trim();
+      const defaultFp = prefs.defaultFingerprint?.trim();
+      const fp =
+        rawFp && rawFp.toLowerCase() !== 'none'
+          ? rawFp
+          : defaultFp && defaultFp.toLowerCase() !== 'none'
+            ? defaultFp
+            : 'chrome';
+      const reality: Record<string, unknown> = {
         serverName: proxy.sni || proxy.host,
-        fingerprint: proxy.fingerprint || prefs.defaultFingerprint || 'chrome',
+        fingerprint: fp,
         publicKey: proxy.publicKey,
         shortId: proxy.shortId || '',
         spiderX: proxy.spiderX || '/',
       };
+      if (proxy.pqv && proxy.pqv.trim()) {
+        reality.mldsa65Verify = proxy.pqv.trim();
+      }
+      stream.realitySettings = reality;
     }
   }
 
@@ -652,13 +817,23 @@ function buildTlsSettings(
   proxy: ParsedProxy,
   prefs: Pick<AppPreferences, 'allowInsecureGlobal' | 'defaultFingerprint'>,
   defaultAlpn?: string,
+  includeFingerprint = true,
 ): Record<string, unknown> {
-  const tls: Record<string, unknown> = {
-    serverName: proxy.sni || proxy.host,
-    allowInsecure: proxy.allowInsecure || prefs.allowInsecureGlobal,
-  };
-  const fp = proxy.fingerprint || prefs.defaultFingerprint;
-  if (fp) tls.fingerprint = fp;
+  const serverName = proxy.sni || (!isIpLiteral(proxy.host) ? proxy.host : '');
+  const tls: Record<string, unknown> = {};
+  if (serverName) tls.serverName = serverName;
+  if (includeFingerprint) {
+    const rawFp = proxy.fingerprint?.trim();
+    if (rawFp?.toLowerCase() !== 'none') {
+      const defaultFp = prefs.defaultFingerprint?.trim();
+      const fp = rawFp || (defaultFp && defaultFp.toLowerCase() !== 'none' ? defaultFp : '');
+      if (fp) tls.fingerprint = fp;
+    }
+  }
+  const pcs = proxy.pcs?.trim();
+  if (pcs) tls.pinnedPeerCertSha256 = pcs;
+  const vcn = proxy.vcn?.trim();
+  if (vcn) tls.verifyPeerCertByName = vcn;
   const alpnSrc = proxy.alpn ?? defaultAlpn;
   if (alpnSrc) {
     const arr = alpnSrc

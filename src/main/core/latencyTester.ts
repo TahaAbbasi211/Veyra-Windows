@@ -112,6 +112,7 @@ function probeHttpThroughProxy(proxyPort: number, targetUrl: string, timeoutMs =
           }
         });
         tlsSocket.on('error', () => finish(null));
+        tlsSocket.on('close', () => finish(null));
       } else {
         socket.write(`GET ${reqPath} HTTP/1.1\r\nHost: ${targetHost}\r\nConnection: close\r\n\r\n`);
         socket.once('data', (chunk) => {
@@ -123,10 +124,37 @@ function probeHttpThroughProxy(proxyPort: number, targetUrl: string, timeoutMs =
         });
         socket.on('error', () => finish(null));
       }
+      socket.on('close', () => finish(null));
     });
 
+    connectReq.on('response', (res) => {
+      res.resume();
+      finish(null);
+    });
     connectReq.on('error', () => finish(null));
     connectReq.end();
+  });
+}
+
+function waitForProbePort(port: number, timeoutMs: number, isExited: () => boolean): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  return new Promise((resolve) => {
+    const check = () => {
+      if (isExited() || Date.now() >= deadline) {
+        resolve();
+        return;
+      }
+      const sock = net.createConnection({ host: '127.0.0.1', port });
+      sock.once('connect', () => {
+        sock.destroy();
+        resolve();
+      });
+      sock.once('error', () => {
+        sock.destroy();
+        setTimeout(check, 50);
+      });
+    };
+    check();
   });
 }
 
@@ -136,6 +164,7 @@ export async function testRealDelayAll(
   binDir: string,
   testUrl: string,
   onProgress?: (id: string, realDelayMs: number | null) => void,
+  options?: { allowInsecureGlobal?: boolean; defaultFingerprint?: string },
 ): Promise<Map<string, number | null>> {
   const results = new Map<string, number | null>();
   if (!fs.existsSync(xrayExePath)) {
@@ -155,7 +184,8 @@ export async function testRealDelayAll(
 
   for (let i = 0; i < runnable.length; i += batchSize) {
     const batch = runnable.slice(i, i + batchSize);
-    const config = buildXrayBatchProbeConfig(batch, basePort);
+    const config = buildXrayBatchProbeConfig(batch, basePort, options);
+    const inbounds = (config.inbounds as Array<{ port?: number }> | undefined) ?? [];
     const tmpFile = path.join(os.tmpdir(), `veyra-probe-${Date.now()}-${i}.json`);
     fs.writeFileSync(tmpFile, JSON.stringify(config), 'utf-8');
 
@@ -167,7 +197,9 @@ export async function testRealDelayAll(
     });
 
     try {
-      await new Promise((r) => setTimeout(r, 450));
+      if (inbounds.length > 0) {
+        await waitForProbePort(inbounds[0].port ?? basePort, 3000, () => child.exitCode !== null);
+      }
       await Promise.all(
         batch.map(async (srv, idx) => {
           const ms = await probeHttpThroughProxy(basePort + idx, testUrl, 6000);

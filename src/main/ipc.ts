@@ -386,11 +386,17 @@ export function registerIpcHandlers(options: {
     const binDir = coreManager.resolveBinDir();
     const xrayExe = `${binDir}\\xray.exe`;
     const servers = store.getData().servers;
+    const prefs = store.getPreferences();
     const results = await testRealDelayAll(
       servers,
       xrayExe,
       binDir,
-      store.getPreferences().delayTestUrl,
+      prefs.delayTestUrl,
+      undefined,
+      {
+        allowInsecureGlobal: prefs.allowInsecureGlobal,
+        defaultFingerprint: prefs.defaultFingerprint,
+      },
     );
     const updated = store.getData().servers.map((s) => {
       if (!results.has(s.id)) return s;

@@ -17,11 +17,15 @@ export interface ParsedProxy {
   serviceName?: string | null;
   mode?: string | null;
   extra?: string | null;
+  authority?: string | null;
   flow?: string | null;
   fingerprint?: string | null;
   publicKey?: string | null;
   shortId?: string | null;
   spiderX?: string | null;
+  pqv?: string | null;
+  pcs?: string | null;
+  vcn?: string | null;
   alpn?: string | null;
   allowInsecure: boolean;
   headerType?: string | null;
@@ -114,7 +118,7 @@ function sha256Hex(input: string): string {
 
 function decodeURIComponentSafe(value: string): string {
   try {
-    return decodeURIComponent(value.replace(/\+/g, '%20'));
+    return decodeURIComponent(value);
   } catch {
     return value;
   }
@@ -208,8 +212,17 @@ function parseQuery(rawQuery: string): Record<string, string> {
   return out;
 }
 
+function isTruthyFlag(val: string | undefined): boolean {
+  const v = (val ?? '').trim().toLowerCase();
+  return v === '1' || v === 'true';
+}
+
 function insecure(query: Record<string, string>): boolean {
-  return query['insecure'] === '1' || query['allowInsecure'] === '1' || query['allow_insecure'] === '1';
+  return (
+    isTruthyFlag(query['insecure']) ||
+    isTruthyFlag(query['allowInsecure']) ||
+    isTruthyFlag(query['allow_insecure'])
+  );
 }
 
 function nameOf(rawFragment: string, host: string, port: number): string {
@@ -411,11 +424,15 @@ function parseVless(link: string): ParsedProxy | null {
     serviceName: query['serviceName'] || null,
     mode: query['mode'] || null,
     extra: query['extra'] || null,
+    authority: query['authority'] || null,
     flow: query['flow'] || null,
     fingerprint: query['fp'] || null,
     publicKey: query['pbk'] || null,
     shortId: query['sid'] || null,
     spiderX: query['spx'] || null,
+    pqv: query['pqv'] || null,
+    pcs: query['pcs'] || null,
+    vcn: query['vcn'] || null,
     alpn: query['alpn'] || null,
     allowInsecure: insecure(query),
     headerType: query['headerType'] || null,
@@ -442,8 +459,16 @@ function parseTrojan(link: string): ParsedProxy | null {
     path: query['path'] || null,
     serviceName: query['serviceName'] || null,
     mode: query['mode'] || null,
+    extra: query['extra'] || null,
+    authority: query['authority'] || null,
     flow: query['flow'] || null,
     fingerprint: query['fp'] || null,
+    publicKey: query['pbk'] || null,
+    shortId: query['sid'] || null,
+    spiderX: query['spx'] || null,
+    pqv: query['pqv'] || null,
+    pcs: query['pcs'] || null,
+    vcn: query['vcn'] || null,
     alpn: query['alpn'] || null,
     allowInsecure: insecure(query),
     headerType: query['headerType'] || null,
@@ -483,7 +508,8 @@ function buildSs(
   if (sep <= 0) return null;
   const method = userInfo.slice(0, sep).toLowerCase();
   const password = userInfo.slice(sep + 1);
-  const endpoint = splitHostPort(authority);
+  const cleanAuthority = authority.replace(/\/+$/, '');
+  const endpoint = splitHostPort(cleanAuthority);
   if (!endpoint) return null;
   const plugin = (query['plugin'] ?? '').trim();
   const unsupported = plugin
@@ -524,10 +550,12 @@ function parseHysteria2(link: string): ParsedProxy | null {
     security: (query['security'] ?? '').toLowerCase() || 'tls',
     sni: query['sni'] || query['peer'] || null,
     path: query['path'] || null,
+    pcs: query['pcs'] || null,
+    vcn: query['vcn'] || null,
     alpn: query['alpn'] || 'h3',
     allowInsecure: insecure(query),
     obfs,
-    obfsPassword: query['obfs-password'] || null,
+    obfsPassword: query['obfs-password'] || query['obfs_password'] || null,
     mport: query['mport'] || null,
     pinSha256: query['pinSHA256'] || null,
     alterId: 0,
@@ -605,39 +633,98 @@ function parseWireguard(link: string): ParsedProxy | null {
 function parseVmess(link: string): ParsedProxy | null {
   const payload = link.slice('vmess://'.length).split('#')[0];
   const jsonText = ProxyLinkParser.decodeBase64(payload);
-  if (!jsonText.trim()) return null;
-  const json = JSON.parse(jsonText) as Record<string, unknown>;
-  const host = String(json.add ?? '').trim();
-  const port = Number(json.port);
-  const id = String(json.id ?? '').trim();
-  if (!host || !Number.isInteger(port) || port < 1 || port > 65535 || !id) return null;
-  const network = String(json.net ?? '').toLowerCase() || 'tcp';
-  const headerType = json.type ? String(json.type) : null;
-  const tls = String(json.tls ?? '').toLowerCase();
-  const path = json.path ? String(json.path) : null;
-  const hostHeader = json.host ? String(json.host) : null;
-  const name = String(json.ps ?? '').trim() || `${host}:${port}`;
+  if (jsonText.trim()) {
+    try {
+      const json = JSON.parse(jsonText) as Record<string, unknown>;
+      const host = String(json.add ?? '').trim();
+      const port = Number(json.port);
+      const id = String(json.id ?? '').trim();
+      if (!host || !Number.isInteger(port) || port < 1 || port > 65535 || !id) return null;
+      const network = String(json.net ?? '').toLowerCase() || 'tcp';
+      const headerType = json.type ? String(json.type) : null;
+      const tls = String(json.tls ?? '').toLowerCase();
+      const path = json.path ? String(json.path) : null;
+      const hostHeader = json.host ? String(json.host) : null;
+      const name = String(json.ps ?? '').trim() || `${host}:${port}`;
+      return {
+        protocol: 'VMESS',
+        name,
+        host,
+        port,
+        rawLink: link,
+        credential: id,
+        method: String(json.scy ?? '').trim() || 'auto',
+        transport: network,
+        security: tls === 'tls' ? 'tls' : tls === 'reality' ? 'reality' : 'none',
+        sni: (json.sni ? String(json.sni) : null) || hostHeader,
+        hostHeader,
+        path,
+        serviceName: network === 'grpc' ? path : null,
+        mode:
+          network === 'grpc'
+            ? headerType
+            : network === 'xhttp' || network === 'splithttp'
+              ? json.mode
+                ? String(json.mode)
+                : headerType
+              : json.mode
+                ? String(json.mode)
+                : null,
+        extra: json.extra ? String(json.extra) : null,
+        authority: json.authority ? String(json.authority) : null,
+        fingerprint: json.fp ? String(json.fp) : null,
+        publicKey: json.pbk ? String(json.pbk) : null,
+        shortId: json.sid ? String(json.sid) : null,
+        spiderX: json.spx ? String(json.spx) : null,
+        pqv: json.pqv ? String(json.pqv) : null,
+        pcs: json.pcs ? String(json.pcs) : null,
+        vcn: json.vcn ? String(json.vcn) : null,
+        alpn: json.alpn ? String(json.alpn) : null,
+        allowInsecure: isTruthyFlag(String(json.allowInsecure ?? json.insecure ?? '')),
+        headerType,
+        alterId: Number(json.aid ?? 0) || 0,
+        vmessSecurity: String(json.scy ?? '').trim() || 'auto',
+      };
+    } catch {
+      // fall through to URI-style vmess:// parser below
+    }
+  }
+
+  if (!link.includes('@')) return null;
+  const parts = parseUrlParts(link);
+  if (!parts || !parts.userInfo) return null;
+  const port = parts.port ?? 443;
+  const query = parseQuery(parts.rawQuery);
+  const security = (query['security'] ?? '').toLowerCase() || 'none';
   return {
     protocol: 'VMESS',
-    name,
-    host,
+    name: nameOf(parts.rawFragment, parts.host, port),
+    host: parts.host,
     port,
     rawLink: link,
-    credential: id,
-    method: String(json.scy ?? '').trim() || 'auto',
-    transport: network,
-    security: tls === 'tls' ? 'tls' : tls === 'reality' ? 'reality' : 'none',
-    sni: (json.sni ? String(json.sni) : null) || hostHeader,
-    hostHeader,
-    path,
-    serviceName: network === 'grpc' ? path : null,
-    mode: network === 'grpc' ? headerType : null,
-    fingerprint: json.fp ? String(json.fp) : null,
-    alpn: json.alpn ? String(json.alpn) : null,
-    allowInsecure: String(json.allowInsecure ?? '') === '1' || json.allowInsecure === true,
-    headerType,
-    alterId: Number(json.aid ?? 0) || 0,
-    vmessSecurity: String(json.scy ?? '').trim() || 'auto',
+    credential: decodeURIComponentSafe(parts.userInfo),
+    method: query['encryption'] || query['scy'] || 'auto',
+    transport: (query['type'] ?? '').toLowerCase() || 'tcp',
+    security,
+    sni: query['sni'] || query['host'] || null,
+    hostHeader: query['host'] || null,
+    path: query['path'] || null,
+    serviceName: query['serviceName'] || null,
+    mode: query['mode'] || null,
+    extra: query['extra'] || null,
+    authority: query['authority'] || null,
+    fingerprint: query['fp'] || null,
+    publicKey: query['pbk'] || null,
+    shortId: query['sid'] || null,
+    spiderX: query['spx'] || null,
+    pqv: query['pqv'] || null,
+    pcs: query['pcs'] || null,
+    vcn: query['vcn'] || null,
+    alpn: query['alpn'] || null,
+    allowInsecure: insecure(query),
+    headerType: query['headerType'] || null,
+    alterId: Number(query['aid'] ?? 0) || 0,
+    vmessSecurity: query['encryption'] || query['scy'] || 'auto',
   };
 }
 
@@ -660,7 +747,18 @@ function parseTuicUnsupported(link: string): ParsedProxy | null {
   };
 }
 
-const SHARE_SCHEMES = ['vless://', 'vmess://', 'trojan://', 'ss://', 'hysteria2://', 'hy2://'];
+const SHARE_SCHEMES = [
+  'vless://',
+  'vmess://',
+  'trojan://',
+  'ss://',
+  'hysteria2://',
+  'hy2://',
+  'wireguard://',
+  'socks://',
+  'socks5://',
+  'tuic://',
+];
 
 export const SubscriptionDecoder = {
   links(body: string): string[] {

@@ -30,7 +30,7 @@ function runPowerShell(script: string): Promise<string> {
     execFile(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script],
-      { windowsHide: true, timeout: 15000, maxBuffer: 1024 * 1024 },
+      { windowsHide: true, timeout: 25000, maxBuffer: 1024 * 1024 },
       (err, stdout, stderr) => {
         if (err) reject(new Error(stderr?.trim() || err.message));
         else resolve(stdout ?? '');

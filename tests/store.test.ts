@@ -55,4 +55,54 @@ describe('VeyraStore', () => {
     expect(data.proxyAppliedByVeyra).toBe(true);
     expect(data.proxySnapshot?.proxyServer).toBe('127.0.0.1:10809');
   });
+
+  it('auto-repairs ZZ or missing countryCode from server name on load without modifying healthy entries', () => {
+    const storePath = path.join(dir, 'veyra-store.json');
+    const rawPayload = JSON.stringify(
+      {
+        version: 1,
+        servers: [
+          {
+            id: 'srv-de',
+            name: '🇩🇪 DE Tunnel2',
+            countryCode: 'ZZ',
+            city: '',
+            protocol: 'VLESS',
+            latencyMs: 42,
+            isHealthy: true,
+            rawLink: 'vless://11111111-1111-4111-8111-111111111111@de.example.net:443#DE',
+            host: 'de.example.net',
+            port: 443,
+            origin: 'MANUAL',
+          },
+          {
+            id: 'srv-se',
+            name: 'Custom Node',
+            countryCode: 'SE',
+            city: '',
+            protocol: 'VLESS',
+            latencyMs: 55,
+            isHealthy: true,
+            rawLink: 'vless://22222222-2222-4222-8222-222222222222@se.example.net:443#SE',
+            host: 'se.example.net',
+            port: 443,
+            origin: 'MANUAL',
+          },
+        ],
+        subscriptions: [],
+        activeServerId: 'srv-de',
+      },
+      null,
+      2,
+    );
+    fs.writeFileSync(storePath, rawPayload, 'utf-8');
+
+    const store = new VeyraStore(dir);
+    const servers = store.getServers();
+    expect(servers[0].countryCode).toBe('DE');
+    expect(servers[0].name).toBe('🇩🇪 DE Tunnel2');
+    expect(servers[0].latencyMs).toBe(42);
+    expect(servers[1].countryCode).toBe('SE');
+    expect(fs.readFileSync(storePath, 'utf-8')).toBe(rawPayload);
+  });
 });

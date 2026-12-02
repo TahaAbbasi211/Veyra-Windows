@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { CountryDetect } from '@shared/countryDetect';
 import {
   DEFAULT_PREFERENCES,
   type AppPreferences,
@@ -72,10 +73,21 @@ export class VeyraStore {
     try {
       const raw = fs.readFileSync(this.filePath, 'utf-8');
       const parsed = JSON.parse(raw) as Partial<PersistedData>;
+      const servers: Server[] = Array.isArray(parsed.servers)
+        ? parsed.servers.map((s) => {
+            if (!s.countryCode || s.countryCode === 'ZZ') {
+              const detected = CountryDetect.fromServerName(s.name ?? '');
+              if (detected) {
+                return { ...s, countryCode: detected.code };
+              }
+            }
+            return s;
+          })
+        : [];
       return {
         version: 1,
         preferences: deepMergePreferences(parsed.preferences),
-        servers: Array.isArray(parsed.servers) ? parsed.servers : [],
+        servers,
         subscriptions: Array.isArray(parsed.subscriptions) ? parsed.subscriptions : [],
         activeServerId: typeof parsed.activeServerId === 'string' ? parsed.activeServerId : null,
         windowBounds: parsed.windowBounds ?? { width: 1280, height: 800 },

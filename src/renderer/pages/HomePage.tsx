@@ -62,10 +62,17 @@ export function HomePage({
   const isError = connection.phase === 'ERROR';
 
   const activeServer = useMemo(() => {
-    if (connection.server) return connection.server;
+    if (
+      connection.server &&
+      (connection.phase === 'CONNECTED' ||
+        connection.phase === 'CONNECTING' ||
+        connection.phase === 'DISCONNECTING')
+    ) {
+      return connection.server;
+    }
     if (isAutoSelect || !selectedServerId) return bestServer(servers);
     return servers.find((s) => s.id === selectedServerId) ?? bestServer(servers);
-  }, [connection.server, isAutoSelect, selectedServerId, servers]);
+  }, [connection.phase, connection.server, isAutoSelect, selectedServerId, servers]);
 
   const usableCount = useMemo(() => servers.filter((s) => !s.unsupportedReason).length, [servers]);
 
@@ -106,7 +113,9 @@ export function HomePage({
             ? t('homeSubError')
             : t('homeSubDisconnected');
 
-  const countryInfo = activeServer ? CountryDetect.byCode(activeServer.countryCode) : null;
+  const countryInfo = activeServer
+    ? (CountryDetect.byCode(activeServer.countryCode) ?? CountryDetect.fromServerName(activeServer.name))
+    : null;
   const routeFrom = countryInfo?.name ?? activeServer?.name ?? '—';
   const routeTo = isAutoSelect && !connected ? t('homeRouteAutoLabel') : countryInfo?.name ?? '—';
   const routeText = t('homeRoutePair', routeFrom, routeTo);
@@ -466,7 +475,7 @@ export function HomePage({
 
           <div style={{ display: 'flex', justifyContent: 'center', padding: '6px 0 14px' }}>
             <GlobeCanvas
-              countryCode={activeServer?.countryCode}
+              countryCode={countryInfo?.code ?? activeServer?.countryCode}
               connected={connected}
               connecting={connection.phase === 'CONNECTING'}
               isDark={isDark}

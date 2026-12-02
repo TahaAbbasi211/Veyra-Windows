@@ -670,6 +670,7 @@ export class CoreManager extends EventEmitter {
     this.addEventLog('DISCONNECTED', this.connection.server?.name);
     this.updateConnection({
       phase: 'DISCONNECTED',
+      server: null,
       connectedAtMillis: null,
       downloadBytesPerSecond: 0,
       uploadBytesPerSecond: 0,

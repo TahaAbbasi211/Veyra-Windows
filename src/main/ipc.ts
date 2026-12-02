@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import { app, clipboard, dialog, ipcMain, shell, type BrowserWindow } from 'electron';
+import { CountryDetect } from '@shared/countryDetect';
 import { ImportAnalyzer } from '@shared/importAnalyzer';
 import { ProxyLinkParser, SubscriptionDecoder } from '@shared/proxyLinkParser';
 import {
@@ -316,7 +317,10 @@ export function registerIpcHandlers(options: {
   ipcMain.handle('veyra:renameServer', async (_e, id: string, newName: string) => {
     const clean = newName.trim();
     if (!clean) return;
-    const updated = store.getData().servers.map((s) => (s.id === id ? { ...s, name: clean } : s));
+    const detected = CountryDetect.fromServerName(clean);
+    const updated = store.getData().servers.map((s) =>
+      s.id === id ? { ...s, name: clean, countryCode: detected ? detected.code : s.countryCode } : s,
+    );
     store.setServers(updated);
     await broadcastSnapshot();
   });

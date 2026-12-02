@@ -49,35 +49,35 @@ const COUNTRIES: Country[] = [
 ];
 
 const ALIASES: [string, string][] = [
-  ['SWEDEN', 'SE'], ['SUECIA', 'SE'],
-  ['NETHERLANDS', 'NL'], ['HOLLAND', 'NL'], ['AMSTERDAM', 'NL'],
-  ['GERMANY', 'DE'], ['DEUTSCH', 'DE'], ['FRANKFURT', 'DE'],
-  ['FINLAND', 'FI'], ['HELSINKI', 'FI'],
-  ['FRANCE', 'FR'], ['PARIS', 'FR'],
-  ['UNITED KINGDOM', 'GB'], ['ENGLAND', 'GB'], ['BRITAIN', 'GB'], ['LONDON', 'GB'], ['UK', 'GB'],
-  ['UNITED STATES', 'US'], ['AMERICA', 'US'], ['DALLAS', 'US'], ['ASHBURN', 'US'], ['USA', 'US'],
-  ['CANADA', 'CA'], ['TORONTO', 'CA'], ['MONTREAL', 'CA'],
-  ['TURKIYE', 'TR'], ['TURKEY', 'TR'], ['ISTANBUL', 'TR'],
-  ['EMIRATES', 'AE'], ['DUBAI', 'AE'], ['UAE', 'AE'],
-  ['JAPAN', 'JP'], ['TOKYO', 'JP'],
-  ['SINGAPORE', 'SG'],
-  ['RUSSIA', 'RU'], ['MOSCOW', 'RU'],
-  ['SWITZERLAND', 'CH'], ['ZURICH', 'CH'],
-  ['ROMANIA', 'RO'], ['BUCHAREST', 'RO'],
-  ['POLAND', 'PL'], ['WARSAW', 'PL'],
-  ['UKRAINE', 'UA'], ['KYIV', 'UA'],
-  ['ARMENIA', 'AM'], ['YEREVAN', 'AM'],
-  ['GEORGIA', 'GE'], ['TBILISI', 'GE'],
-  ['AZERBAIJAN', 'AZ'],
-  ['IRAN', 'IR'], ['TEHRAN', 'IR'],
-  ['SPAIN', 'ES'], ['MADRID', 'ES'],
-  ['ITALY', 'IT'], ['MILAN', 'IT'],
-  ['AUSTRIA', 'AT'], ['VIENNA', 'AT'],
-  ['BRAZIL', 'BR'],
-  ['INDIA', 'IN'], ['MUMBAI', 'IN'],
-  ['HONG KONG', 'HK'],
-  ['KOREA', 'KR'], ['SEOUL', 'KR'],
-  ['AUSTRALIA', 'AU'], ['SYDNEY', 'AU'],
+  ['SWEDEN', 'SE'], ['SUECIA', 'SE'], ['STOCKHOLM', 'SE'], ['سوئد', 'SE'], ['استکهلم', 'SE'],
+  ['NETHERLANDS', 'NL'], ['HOLLAND', 'NL'], ['AMSTERDAM', 'NL'], ['هلند', 'NL'], ['آمستردام', 'NL'],
+  ['GERMANY', 'DE'], ['DEUTSCH', 'DE'], ['FRANKFURT', 'DE'], ['BERLIN', 'DE'], ['MUNICH', 'DE'], ['FALKENSTEIN', 'DE'], ['NUREMBERG', 'DE'], ['آلمان', 'DE'], ['المان', 'DE'], ['فرانکفورت', 'DE'],
+  ['FINLAND', 'FI'], ['HELSINKI', 'FI'], ['فنلاند', 'FI'], ['هلسینکی', 'FI'],
+  ['FRANCE', 'FR'], ['PARIS', 'FR'], ['فرانسه', 'FR'], ['پاریس', 'FR'],
+  ['UNITED KINGDOM', 'GB'], ['ENGLAND', 'GB'], ['BRITAIN', 'GB'], ['LONDON', 'GB'], ['UK', 'GB'], ['انگلیس', 'GB'], ['بریتانیا', 'GB'], ['لندن', 'GB'],
+  ['UNITED STATES', 'US'], ['AMERICA', 'US'], ['DALLAS', 'US'], ['ASHBURN', 'US'], ['USA', 'US'], ['آمریکا', 'US'], ['امریکا', 'US'],
+  ['CANADA', 'CA'], ['TORONTO', 'CA'], ['MONTREAL', 'CA'], ['کانادا', 'CA'],
+  ['TURKIYE', 'TR'], ['TURKEY', 'TR'], ['ISTANBUL', 'TR'], ['ترکیه', 'TR'], ['استانبول', 'TR'],
+  ['EMIRATES', 'AE'], ['DUBAI', 'AE'], ['UAE', 'AE'], ['امارات', 'AE'], ['دبی', 'AE'],
+  ['JAPAN', 'JP'], ['TOKYO', 'JP'], ['ژاپن', 'JP'], ['توکیو', 'JP'],
+  ['SINGAPORE', 'SG'], ['سنگاپور', 'SG'],
+  ['RUSSIA', 'RU'], ['MOSCOW', 'RU'], ['روسیه', 'RU'], ['مسکو', 'RU'],
+  ['SWITZERLAND', 'CH'], ['ZURICH', 'CH'], ['سوئیس', 'CH'], ['سوییس', 'CH'],
+  ['ROMANIA', 'RO'], ['BUCHAREST', 'RO'], ['رومانی', 'RO'],
+  ['POLAND', 'PL'], ['WARSAW', 'PL'], ['لهستان', 'PL'],
+  ['UKRAINE', 'UA'], ['KYIV', 'UA'], ['اوکراین', 'UA'],
+  ['ARMENIA', 'AM'], ['YEREVAN', 'AM'], ['ارمنستان', 'AM'],
+  ['GEORGIA', 'GE'], ['TBILISI', 'GE'], ['گرجستان', 'GE'],
+  ['AZERBAIJAN', 'AZ'], ['آذربایجان', 'AZ'],
+  ['IRAN', 'IR'], ['TEHRAN', 'IR'], ['ایران', 'IR'], ['تهران', 'IR'],
+  ['SPAIN', 'ES'], ['MADRID', 'ES'], ['اسپانیا', 'ES'],
+  ['ITALY', 'IT'], ['MILAN', 'IT'], ['ایتالیا', 'IT'],
+  ['AUSTRIA', 'AT'], ['VIENNA', 'AT'], ['اتریش', 'AT'],
+  ['BRAZIL', 'BR'], ['برزیل', 'BR'],
+  ['INDIA', 'IN'], ['MUMBAI', 'IN'], ['هند', 'IN'],
+  ['HONG KONG', 'HK'], ['هنگ کنگ', 'HK'],
+  ['KOREA', 'KR'], ['SEOUL', 'KR'], ['کره', 'KR'],
+  ['AUSTRALIA', 'AU'], ['SYDNEY', 'AU'], ['استرالیا', 'AU'],
   ['MOLDOVA', 'MD'],
   ['SERBIA', 'RS'],
   ['BULGARIA', 'BG'],
@@ -91,18 +91,49 @@ const ALIASES: [string, string][] = [
   ['IRAQ', 'IQ'], ['BAGHDAD', 'IQ'],
 ];
 
+const FLAG_PAIR_RE = /[\u{1F1E6}-\u{1F1FF}]{2}/gu;
+const ISO_TOKEN_RE = /(?<![A-Za-z])([A-Z]{2})(?![A-Za-z])/g;
+
 export const CountryDetect = {
   allCountries(): Country[] {
     return COUNTRIES;
   },
 
   fromServerName(name: string): Country | null {
-    const upper = name.toUpperCase();
+    // 1. Flag emoji (Regional Indicator Pair)
+    for (const match of name.matchAll(FLAG_PAIR_RE)) {
+      const chars = Array.from(match[0]);
+      if (chars.length === 2) {
+        const c1 = chars[0].codePointAt(0);
+        const c2 = chars[1].codePointAt(0);
+        if (c1 !== undefined && c2 !== undefined) {
+          const rawCode = String.fromCharCode(c1 - 0x1f1e6 + 65, c2 - 0x1f1e6 + 65);
+          const code = rawCode === 'UK' ? 'GB' : rawCode;
+          const byFlag = CountryDetect.byCode(code);
+          if (byFlag) return byFlag;
+        }
+      }
+    }
+
+    // 2. English and Persian country/city keywords
+    const normalized = name
+      .replace(/\u200c/g, ' ')
+      .replace(/ي/g, 'ی')
+      .replace(/ك/g, 'ک')
+      .toUpperCase();
     for (const [keyword, code] of ALIASES) {
-      if (upper.includes(keyword)) {
+      if (normalized.includes(keyword)) {
         return COUNTRIES.find((c) => c.code === code) ?? null;
       }
     }
+
+    // 3. Standalone uppercase 2-letter ISO code on original casing (avoids lowercase false positives like "in"/"at")
+    for (const match of name.matchAll(ISO_TOKEN_RE)) {
+      const code = match[1] === 'UK' ? 'GB' : match[1];
+      const byIso = CountryDetect.byCode(code);
+      if (byIso) return byIso;
+    }
+
     return null;
   },
 

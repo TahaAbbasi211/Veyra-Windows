@@ -3,8 +3,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { ProxyLinkParser } from '@shared/proxyLinkParser';
 import { DEFAULT_PREFERENCES, type AppPreferences } from '@shared/types';
-import { buildSingBoxTunConfig } from '../src/main/core/singBoxConfigBuilder';
+import { buildSingBoxStandaloneConfig, buildSingBoxTunConfig } from '../src/main/core/singBoxConfigBuilder';
 
 const binDir = path.resolve(__dirname, '../resources/bin');
 const singBoxExe = path.join(binDir, 'sing-box.exe');
@@ -155,5 +156,33 @@ describe('SingBoxConfigBuilder (real sing-box.exe check validation)', () => {
     const rulesV6 = (cfgV6.route as { rules: Record<string, unknown>[] }).rules;
     expect(rulesV6).toContainEqual({ ip_cidr: ['2001:db8::1/128'], outbound: 'direct' });
     validateWithRealSingBox(cfgV6);
+  });
+
+  it('builds valid standalone sing-box config for TUIC in proxy and tun modes', () => {
+    const tuicServer = ProxyLinkParser.toServer(
+      ProxyLinkParser.parse(
+        'tuic://11111111-1111-4111-8111-111111111111:pw123@tuic.example.net:443?congestion_control=bbr&udp_relay_mode=native&sni=tuic.example.net&alpn=h3&allow_insecure=1#TUIC-Test',
+      )!,
+      'MANUAL',
+    );
+    const proxyCfg = buildSingBoxStandaloneConfig(tuicServer, DEFAULT_PREFERENCES, 'proxy');
+    expect((proxyCfg.outbounds as any[])[0]).toMatchObject({
+      type: 'tuic',
+      tag: 'proxy',
+      server: 'tuic.example.net',
+      uuid: '11111111-1111-4111-8111-111111111111',
+      password: 'pw123',
+      congestion_control: 'bbr',
+      udp_relay_mode: 'native',
+    });
+    validateWithRealSingBox(proxyCfg);
+
+    const tunCfg = buildSingBoxStandaloneConfig(
+      tuicServer,
+      { ...DEFAULT_PREFERENCES, tun: { ...DEFAULT_PREFERENCES.tun, enabled: true } },
+      'tun',
+    );
+    expect((tunCfg.inbounds as any[]).some((i) => i.type === 'tun' && i.tag === 'tun-in')).toBe(true);
+    validateWithRealSingBox(tunCfg);
   });
 });

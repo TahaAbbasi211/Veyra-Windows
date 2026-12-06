@@ -1,11 +1,12 @@
 import React, { useState } from 'react';
 import { Link2, RefreshCw, Trash2 } from 'lucide-react';
 import { formatDataSize, formatDate, formatNumber, localizeDigits } from '@shared/formatters';
-import { subscriptionStats, type AppStateSnapshot } from '@shared/types';
+import { subscriptionStats, type AppPreferences, type AppStateSnapshot } from '@shared/types';
 import { useI18n } from '../i18n';
 import {
   EmptyState,
   Modal,
+  NeuSwitch,
   SectionHeader,
   StatusPill,
   VeyraCard,
@@ -15,26 +16,40 @@ import type { NavTab } from '../components/Sidebar';
 export function ServicesPage({
   snapshot,
   onNavigate,
+  onUpdatePrefs,
   onNotify,
 }: {
   snapshot: AppStateSnapshot;
   onNavigate: (tab: NavTab) => void;
+  onUpdatePrefs: (patch: Partial<AppPreferences>, reconnect?: boolean) => void;
   onNotify: (msg: string) => void;
 }) {
   const { t, lang, persianDigits, units } = useI18n();
-  const { subscriptions, servers } = snapshot;
-  const [refreshing, setRefreshing] = useState(false);
+  const { subscriptions, servers, preferences } = snapshot;
+  const [refreshingId, setRefreshingId] = useState<string | 'ALL' | null>(null);
   const [confirmClearId, setConfirmClearId] = useState<string | 'ALL' | null>(null);
 
-  const handleRefresh = async () => {
-    setRefreshing(true);
+  const handleRefreshAll = async () => {
+    setRefreshingId('ALL');
     try {
       const res = await window.veyra.refreshAllSubscriptions();
       onNotify(`Refreshed ${res.refreshed} subscription(s).`);
     } finally {
-      setRefreshing(false);
+      setRefreshingId(null);
     }
   };
+
+  const handleRefreshOne = async (subId: string) => {
+    setRefreshingId(subId);
+    try {
+      const res = await window.veyra.refreshSubscription(subId);
+      onNotify(res.ok ? 'Subscription updated.' : 'Failed to refresh subscription.');
+    } finally {
+      setRefreshingId(null);
+    }
+  };
+
+  const isAnyRefreshing = refreshingId !== null;
 
   return (
     <div className="page-container" style={{ maxWidth: 760 }}>
@@ -43,8 +58,8 @@ export function ServicesPage({
         <button
           type="button"
           className="neu-raised-circle"
-          disabled={refreshing || subscriptions.length === 0}
-          onClick={() => void handleRefresh()}
+          disabled={isAnyRefreshing || subscriptions.length === 0}
+          onClick={() => void handleRefreshAll()}
           style={{
             width: 44,
             height: 44,
@@ -56,9 +71,55 @@ export function ServicesPage({
             cursor: subscriptions.length === 0 ? 'not-allowed' : 'pointer',
           }}
         >
-          <RefreshCw size={19} className={refreshing ? 'spin-anim' : ''} />
+          <RefreshCw size={19} className={refreshingId === 'ALL' ? 'spin-anim' : ''} />
         </button>
       </div>
+
+      {/* Background Auto-Refresh Settings */}
+      <VeyraCard style={{ padding: 0, overflow: 'hidden' }}>
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 14,
+            padding: '13px 18px',
+            borderBottom: '1px solid var(--card-border)',
+          }}
+        >
+          <span style={{ fontSize: 13.5, fontWeight: 600 }}>{t('servicesAutoRefresh')}</span>
+          <select
+            className="neu-select"
+            value={String(preferences.subscriptionAutoRefreshHours)}
+            onChange={(e) => onUpdatePrefs({ subscriptionAutoRefreshHours: Number(e.target.value) })}
+          >
+            <option value="0">{t('servicesRefreshOff')}</option>
+            <option value="6">{t('servicesEveryHours', formatNumber(6, persianDigits))}</option>
+            <option value="12">{t('servicesEveryHours', formatNumber(12, persianDigits))}</option>
+            <option value="24">{t('servicesEveryHours', formatNumber(24, persianDigits))}</option>
+          </select>
+        </div>
+        <div
+          onClick={() => onUpdatePrefs({ autoRefreshOnStartup: !preferences.autoRefreshOnStartup })}
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 14,
+            padding: '13px 18px',
+            cursor: 'pointer',
+          }}
+        >
+          <div>
+            <div style={{ fontSize: 13.5, fontWeight: 600 }}>{t('servicesRefreshOnStart')}</div>
+            <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 2 }}>{t('servicesRefreshOnStartSub')}</div>
+          </div>
+          <NeuSwitch
+            checked={preferences.autoRefreshOnStartup}
+            onChange={(autoRefreshOnStartup) => onUpdatePrefs({ autoRefreshOnStartup })}
+          />
+        </div>
+      </VeyraCard>
 
       {subscriptions.length === 0 ? (
         <EmptyState
@@ -110,9 +171,10 @@ export function ServicesPage({
                       type="button"
                       className="neu-raised-sm"
                       style={{ width: 38, height: 38, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
-                      onClick={() => void handleRefresh()}
+                      disabled={isAnyRefreshing}
+                      onClick={() => void handleRefreshOne(sub.id)}
                     >
-                      <RefreshCw size={16} color="var(--text-primary)" className={refreshing ? 'spin-anim' : ''} />
+                      <RefreshCw size={16} color="var(--text-primary)" className={refreshingId === sub.id ? 'spin-anim' : ''} />
                     </button>
                     <button
                       type="button"
@@ -182,8 +244,8 @@ export function ServicesPage({
                     type="button"
                     className="neu-primary-btn"
                     style={{ height: 42 }}
-                    disabled={refreshing}
-                    onClick={() => void handleRefresh()}
+                    disabled={isAnyRefreshing}
+                    onClick={() => void handleRefreshOne(sub.id)}
                   >
                     {t('servicesRefreshBtn')}
                   </button>

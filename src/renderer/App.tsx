@@ -3,6 +3,7 @@ import {
   DEFAULT_PREFERENCES,
   type AppPreferences,
   type AppStateSnapshot,
+  type AppUpdateProgress,
   type CoreDownloadProgress,
   type CoreLogLine,
   type SystemProxyMode,
@@ -74,6 +75,7 @@ export function App() {
   const [snapshot, setSnapshot] = useState<AppStateSnapshot>(INITIAL_SNAPSHOT);
   const [coreLogs, setCoreLogs] = useState<CoreLogLine[]>([]);
   const [downloadProgress, setDownloadProgress] = useState<CoreDownloadProgress | null>(null);
+  const [appUpdateProgress, setAppUpdateProgress] = useState<AppUpdateProgress | null>(null);
   const [activeTab, setActiveTab] = useState<NavTab>(() => {
     const hash = window.location.hash.replace('#', '') as NavTab;
     return ['home', 'servers', 'routing', 'services', 'logs', 'settings'].includes(hash) ? hash : 'home';
@@ -108,6 +110,7 @@ export function App() {
     });
     const unsubLogs = window.veyra.onCoreLogs(setCoreLogs);
     const unsubDl = window.veyra.onCoreDownloadProgress(setDownloadProgress);
+    const unsubAppUpd = window.veyra.onAppUpdateProgress(setAppUpdateProgress);
     const unsubRefresh = window.veyra.onRefreshRequested(() => {
       void window.veyra.getSnapshot().then(setSnapshot);
     });
@@ -117,6 +120,7 @@ export function App() {
       unsubSnap();
       unsubLogs();
       unsubDl();
+      unsubAppUpd();
       unsubRefresh();
     };
   }, []);
@@ -222,6 +226,7 @@ export function App() {
               <ServicesPage
                 snapshot={snapshot}
                 onNavigate={setActiveTab}
+                onUpdatePrefs={(p, r) => void handleUpdatePrefs(p, r)}
                 onNotify={notify}
               />
             )}
@@ -232,6 +237,7 @@ export function App() {
               <SettingsPage
                 snapshot={snapshot}
                 downloadProgress={downloadProgress}
+                appUpdateProgress={appUpdateProgress}
                 onUpdatePrefs={(p, r) => void handleUpdatePrefs(p, r)}
                 onElevate={() => void handleElevate()}
                 onNotify={notify}

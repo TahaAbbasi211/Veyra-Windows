@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Activity,
   ArrowDownUp,
   Check,
   Copy,
@@ -13,8 +14,10 @@ import {
   Scissors,
   Server as ServerIcon,
   Sparkles,
+  Star,
   Tag,
   Trash2,
+  Zap,
 } from 'lucide-react';
 import { CountryDetect } from '@shared/countryDetect';
 import { formatNumber } from '@shared/formatters';
@@ -26,6 +29,7 @@ import {
   Modal,
   SearchField,
   SectionHeader,
+  StatusPill,
   VeyraCard,
 } from '../components/Neumorphic';
 import { AddConfigModal } from '../components/AddConfigModal';
@@ -33,7 +37,7 @@ import { ManualServerModal } from '../components/ManualServerModal';
 import { QrModal } from '../components/QrModal';
 import { CountryFlag, hasFlagRenderer } from '../components/CountryFlag';
 
-type FilterTab = 'all' | 'sub' | 'manual';
+type FilterTab = string; // 'all' | 'fav' | 'manual' | `sub:${string}`
 
 export function ServersPage({
   snapshot,
@@ -55,6 +59,7 @@ export function ServersPage({
   const [qrServer, setQrServer] = useState<Server | null>(null);
   const [renaming, setRenaming] = useState<Server | null>(null);
   const [renameText, setRenameText] = useState('');
+  const [busyServerAction, setBusyServerAction] = useState<string | null>(null);
 
   // Ctrl+V quick import on Servers page (v2rayN hallmark)
   useEffect(() => {
@@ -76,9 +81,13 @@ export function ServersPage({
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return servers.filter((s) => {
-      if (filterTab === 'sub' && s.origin !== 'SUBSCRIPTION') return false;
+    const list = servers.filter((s) => {
+      if (filterTab === 'fav' && !s.pinned) return false;
       if (filterTab === 'manual' && s.origin !== 'MANUAL') return false;
+      if (filterTab.startsWith('sub:')) {
+        const subId = filterTab.slice(4);
+        if (s.origin !== 'SUBSCRIPTION' || s.subscriptionId !== subId) return false;
+      }
       if (!q) return true;
       const country = CountryDetect.countryName(s.countryCode).toLowerCase();
       return (
@@ -88,6 +97,7 @@ export function ServersPage({
         s.protocol.toLowerCase().includes(q)
       );
     });
+    return [...list].sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)));
   }, [servers, filterTab, query]);
 
   const manualList = useMemo(
@@ -202,15 +212,20 @@ export function ServersPage({
         <div style={{ flex: 1, minWidth: 260 }}>
           <SearchField value={query} onChange={setQuery} placeholder={t('serversSearchHint')} />
         </div>
-        <div className="segmented-control">
-          {(['all', 'sub', 'manual'] as FilterTab[]).map((tab) => (
+        <div className="segmented-control" style={{ flexWrap: 'wrap' }}>
+          {[
+            { id: 'all', label: t('serversFilterAll') },
+            { id: 'fav', label: t('serversFilterFav') },
+            { id: 'manual', label: t('serversFilterManual') },
+            ...subscriptions.map((sub) => ({ id: `sub:${sub.id}`, label: sub.title })),
+          ].map((tab) => (
             <button
-              key={tab}
+              key={tab.id}
               type="button"
-              onClick={() => setFilterTab(tab)}
-              className={`segmented-btn ${filterTab === tab ? 'is-active' : ''}`}
+              onClick={() => setFilterTab(tab.id)}
+              className={`segmented-btn ${filterTab === tab.id ? 'is-active' : ''}`}
             >
-              {tab === 'all' ? t('serversFilterAll') : tab === 'sub' ? t('serversFilterSub') : t('serversFilterManual')}
+              {tab.label}
             </button>
           ))}
         </div>
@@ -268,8 +283,28 @@ export function ServersPage({
                 key={srv.id}
                 server={srv}
                 selected={!isAutoSelect && selectedServerId === srv.id}
+                busyAction={busyServerAction}
                 onSelect={() => void window.veyra.selectServer(srv.id)}
                 onConnect={() => void window.veyra.connect(srv.id)}
+                onTogglePin={() => void window.veyra.togglePinServer(srv.id)}
+                onTestSingle={async () => {
+                  setBusyServerAction(`delay:${srv.id}`);
+                  try {
+                    const r = await window.veyra.testServerSingle(srv.id);
+                    onNotify(r.realDelayMs ? `${srv.name}: ${r.realDelayMs} ms` : `${srv.name}: Timeout`);
+                  } finally {
+                    setBusyServerAction(null);
+                  }
+                }}
+                onTestSpeed={async () => {
+                  setBusyServerAction(`speed:${srv.id}`);
+                  try {
+                    const r = await window.veyra.testServerSpeed(srv.id);
+                    onNotify(r.speedMbps != null ? `${srv.name}: ${r.speedMbps} Mbps` : `${srv.name}: Speed test failed`);
+                  } finally {
+                    setBusyServerAction(null);
+                  }
+                }}
                 onQr={() => setQrServer(srv)}
                 onCopy={async () => {
                   await window.veyra.clipboardWrite(srv.rawLink);
@@ -309,8 +344,28 @@ export function ServersPage({
                   key={srv.id}
                   server={srv}
                   selected={!isAutoSelect && selectedServerId === srv.id}
+                  busyAction={busyServerAction}
                   onSelect={() => void window.veyra.selectServer(srv.id)}
                   onConnect={() => void window.veyra.connect(srv.id)}
+                  onTogglePin={() => void window.veyra.togglePinServer(srv.id)}
+                  onTestSingle={async () => {
+                    setBusyServerAction(`delay:${srv.id}`);
+                    try {
+                      const r = await window.veyra.testServerSingle(srv.id);
+                      onNotify(r.realDelayMs ? `${srv.name}: ${r.realDelayMs} ms` : `${srv.name}: Timeout`);
+                    } finally {
+                      setBusyServerAction(null);
+                    }
+                  }}
+                  onTestSpeed={async () => {
+                    setBusyServerAction(`speed:${srv.id}`);
+                    try {
+                      const r = await window.veyra.testServerSpeed(srv.id);
+                      onNotify(r.speedMbps != null ? `${srv.name}: ${r.speedMbps} Mbps` : `${srv.name}: Speed test failed`);
+                    } finally {
+                      setBusyServerAction(null);
+                    }
+                  }}
                   onQr={() => setQrServer(srv)}
                   onCopy={async () => {
                     await window.veyra.clipboardWrite(srv.rawLink);
@@ -400,8 +455,12 @@ export function ServersPage({
 function ServerRowCard({
   server,
   selected,
+  busyAction,
   onSelect,
   onConnect,
+  onTogglePin,
+  onTestSingle,
+  onTestSpeed,
   onQr,
   onCopy,
   onEdit,
@@ -410,8 +469,12 @@ function ServerRowCard({
 }: {
   server: Server;
   selected: boolean;
+  busyAction: string | null;
   onSelect: () => void;
   onConnect: () => void;
+  onTogglePin: () => void;
+  onTestSingle: () => void;
+  onTestSpeed: () => void;
   onQr: () => void;
   onCopy: () => void;
   onEdit?: () => void;
@@ -422,6 +485,8 @@ function ServerRowCard({
   const hasVectorFlag = hasFlagRenderer(server.countryCode);
   const flag = CountryDetect.flagEmoji(server.countryCode);
   const invalid = Boolean(server.unsupportedReason);
+  const delaySpin = busyAction === `delay:${server.id}`;
+  const speedSpin = busyAction === `speed:${server.id}`;
 
   return (
     <VeyraCard
@@ -471,7 +536,12 @@ function ServerRowCard({
         </div>
 
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 3 }}>
-          <LatencyChip latencyMs={server.realDelayMs ?? server.latencyMs} />
+          <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+            {server.speedMbps != null && (
+              <StatusPill text={`${server.speedMbps} Mbps`} color="var(--accent-idle)" />
+            )}
+            <LatencyChip latencyMs={server.realDelayMs ?? server.latencyMs} />
+          </div>
           {selected && (
             <span style={{ fontSize: 11, color: 'var(--accent-idle)', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 3 }}>
               <Check size={12} />
@@ -487,10 +557,25 @@ function ServerRowCard({
         onClick={(e) => e.stopPropagation()}
       >
         {!invalid && (
-          <ActionIconBtn title={t('serversConnectNow')} onClick={onConnect} color="var(--accent-idle)">
-            <Play size={13} />
-          </ActionIconBtn>
+          <>
+            <ActionIconBtn title={t('serversConnectNow')} onClick={onConnect} color="var(--accent-idle)">
+              <Play size={13} />
+            </ActionIconBtn>
+            <ActionIconBtn title={t('serversTestSingle')} onClick={onTestSingle}>
+              <Activity size={13} className={delaySpin ? 'spin-anim' : ''} />
+            </ActionIconBtn>
+            <ActionIconBtn title={t('serversTestSpeed')} onClick={onTestSpeed}>
+              <Zap size={13} className={speedSpin ? 'spin-anim' : ''} />
+            </ActionIconBtn>
+          </>
         )}
+        <ActionIconBtn
+          title={t('serversPin')}
+          onClick={onTogglePin}
+          color={server.pinned ? 'var(--warning)' : 'var(--text-secondary)'}
+        >
+          <Star size={13} fill={server.pinned ? 'currentColor' : 'none'} />
+        </ActionIconBtn>
         <ActionIconBtn title={t('serversQrTitle')} onClick={onQr}>
           <QrCode size={13} />
         </ActionIconBtn>

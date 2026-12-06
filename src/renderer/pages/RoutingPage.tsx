@@ -1,6 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
+  ArrowDown,
+  ArrowUp,
   Ban,
+  Edit3,
   FolderOpen,
   Plus,
   RefreshCw,
@@ -18,6 +22,7 @@ import type {
 } from '@shared/types';
 import { useI18n } from '../i18n';
 import {
+  InfoBanner,
   Modal,
   NeuSwitch,
   SearchField,
@@ -37,10 +42,19 @@ export function RoutingPage({
   const { preferences } = snapshot;
 
   const [showAddRule, setShowAddRule] = useState(false);
+  const [editingRuleId, setEditingRuleId] = useState<string | null>(null);
   const [matchType, setMatchType] = useState<RuleMatchType>('domain_suffix');
   const [pattern, setPattern] = useState('');
   const [outbound, setOutbound] = useState<RuleOutbound>('direct');
   const [remark, setRemark] = useState('');
+
+  const hasProcessRules = useMemo(
+    () => preferences.routingRules.some((r) => r.enabled && r.matchType === 'process_name'),
+    [preferences.routingRules],
+  );
+  const needsSingBoxTunWarning =
+    (preferences.proxyScope !== 'ALL' || hasProcessRules) &&
+    (!preferences.tun.enabled || preferences.tun.engine !== 'sing-box');
 
   const [apps, setApps] = useState<WindowsProcessInfo[]>([]);
   const [appSearch, setAppSearch] = useState('');
@@ -99,18 +113,55 @@ export function RoutingPage({
     onUpdatePrefs({ selectedAppIds: next, proxyScope: nextScope }, true);
   };
 
-  const handleAddRule = (e: React.FormEvent) => {
+  const openNewRuleModal = () => {
+    setEditingRuleId(null);
+    setMatchType('domain_suffix');
+    setPattern('');
+    setOutbound('direct');
+    setRemark('');
+    setShowAddRule(true);
+  };
+
+  const openEditRuleModal = (rule: RoutingRule) => {
+    setEditingRuleId(rule.id);
+    setMatchType(rule.matchType);
+    setPattern(rule.pattern);
+    setOutbound(rule.outbound);
+    setRemark(rule.remark ?? '');
+    setShowAddRule(true);
+  };
+
+  const moveRule = (index: number, delta: -1 | 1) => {
+    const target = index + delta;
+    if (target < 0 || target >= preferences.routingRules.length) return;
+    const next = [...preferences.routingRules];
+    const [moved] = next.splice(index, 1);
+    next.splice(target, 0, moved);
+    onUpdatePrefs({ routingRules: next }, true);
+  };
+
+  const handleSaveRule = (e: React.FormEvent) => {
     e.preventDefault();
     if (!pattern.trim()) return;
-    const rule: RoutingRule = {
-      id: `${Date.now()}`,
-      enabled: true,
-      matchType,
-      pattern: pattern.trim(),
-      outbound,
-      remark: remark.trim() || undefined,
-    };
-    onUpdatePrefs({ routingRules: [...preferences.routingRules, rule] }, true);
+    if (editingRuleId) {
+      const next = preferences.routingRules.map((r) =>
+        r.id === editingRuleId
+          ? { ...r, matchType, pattern: pattern.trim(), outbound, remark: remark.trim() || undefined }
+          : r,
+      );
+      onUpdatePrefs({ routingRules: next }, true);
+    } else {
+      const rule: RoutingRule = {
+        id: `${Date.now()}`,
+        enabled: true,
+        matchType,
+        pattern: pattern.trim(),
+        outbound,
+        remark: remark.trim() || undefined,
+      };
+      onUpdatePrefs({ routingRules: [...preferences.routingRules, rule] }, true);
+    }
+    setEditingRuleId(null);
     setPattern('');
     setRemark('');
     setShowAddRule(false);
@@ -174,7 +225,7 @@ export function RoutingPage({
             type="button"
             className="neu-primary-btn"
             style={{ height: 36, padding: '0 14px', fontSize: 12.5 }}
-            onClick={() => setShowAddRule(true)}
+            onClick={openNewRuleModal}
           >
             <Plus size={15} />
             {t('addRuleBtn')}
@@ -185,7 +236,7 @@ export function RoutingPage({
           <div style={{ fontSize: 13, color: 'var(--text-muted)', padding: '10px 0' }}>{t('noRulesYet')}</div>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            {preferences.routingRules.map((rule) => (
+            {preferences.routingRules.map((rule, idx) => (
               <div
                 key={rule.id}
                 className="neu-inset-sm"
@@ -220,7 +271,36 @@ export function RoutingPage({
                     {rule.pattern}
                   </div>
                 </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <button
+                    type="button"
+                    className="neu-soft-btn"
+                    title={t('moveRuleUp')}
+                    disabled={idx === 0}
+                    style={{ minHeight: 32, padding: '4px 8px' }}
+                    onClick={() => moveRule(idx, -1)}
+                  >
+                    <ArrowUp size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    className="neu-soft-btn"
+                    title={t('moveRuleDown')}
+                    disabled={idx === preferences.routingRules.length - 1}
+                    style={{ minHeight: 32, padding: '4px 8px' }}
+                    onClick={() => moveRule(idx, 1)}
+                  >
+                    <ArrowDown size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    className="neu-soft-btn"
+                    title={t('editRuleBtn')}
+                    style={{ minHeight: 32, padding: '4px 8px' }}
+                    onClick={() => openEditRuleModal(rule)}
+                  >
+                    <Edit3 size={13} />
+                  </button>
                   <NeuSwitch
                     checked={rule.enabled}
                     onChange={(enabled) =>
@@ -253,6 +333,10 @@ export function RoutingPage({
           </div>
         )}
       </VeyraCard>
+
+      {needsSingBoxTunWarning && (
+        <InfoBanner icon={<AlertTriangle size={16} />} text={t('splitTunWarning')} tone="var(--warning)" />
+      )}
 
       {/* Windows Per-App Split Tunneling (TUN Mode) */}
       <VeyraCard>
@@ -338,8 +422,15 @@ export function RoutingPage({
       </VeyraCard>
 
       {showAddRule && (
-        <Modal title={t('addRuleBtn')} onClose={() => setShowAddRule(false)} maxWidth={460}>
-          <form onSubmit={handleAddRule} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <Modal
+          title={editingRuleId ? t('editRuleBtn') : t('addRuleBtn')}
+          onClose={() => {
+            setShowAddRule(false);
+            setEditingRuleId(null);
+          }}
+          maxWidth={460}
+        >
+          <form onSubmit={handleSaveRule} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             <label style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
               <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>{t('ruleMatchType')}</span>
               <select

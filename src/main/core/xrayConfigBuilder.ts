@@ -234,8 +234,10 @@ export function buildXrayConfig(server: Server, options: XrayBuildOptions): Reco
     proxy.protocol !== 'WIREGUARD' &&
     proxy.protocol !== 'HYSTERIA2';
 
+  const useNoise = !isProbe && proxy.protocol === 'WIREGUARD' && Boolean(prefs.noise?.enabled);
+
   const outbounds: Record<string, unknown>[] = [
-    buildProxyOutbound(proxy, prefs, useFragment),
+    buildProxyOutbound(proxy, prefs, useFragment, useNoise),
     {
       tag: 'direct',
       protocol: 'freedom',
@@ -248,6 +250,22 @@ export function buildXrayConfig(server: Server, options: XrayBuildOptions): Reco
     },
     { tag: 'block', protocol: 'blackhole', settings: {} },
   ];
+
+  if (useNoise) {
+    outbounds.push({
+      tag: 'noise',
+      protocol: 'freedom',
+      settings: {
+        noises: [
+          {
+            type: prefs.noise.type || 'rand',
+            packet: prefs.noise.packet || '10-20',
+            delay: prefs.noise.delay || '10-16',
+          },
+        ],
+      },
+    });
+  }
 
   if (!isProbe && options.mode === 'xray-tun' && prefs.tun.dnsHijack) {
     outbounds.push({ tag: 'dns-out', protocol: 'dns' });
@@ -503,6 +521,7 @@ function buildProxyOutbound(
   proxy: ParsedProxy,
   prefs: Pick<AppPreferences, 'allowInsecureGlobal' | 'defaultFingerprint' | 'mux'>,
   useFragment: boolean,
+  useNoise = false,
 ): Record<string, unknown> {
   const outbound: Record<string, unknown> = { tag: 'proxy' };
   const resolved = proxy.protocol !== 'WIREGUARD' ? resolveXrayNetwork(proxy) : null;
@@ -648,6 +667,10 @@ function buildProxyOutbound(
       stream.sockopt = { dialerProxy: 'fragment' };
     }
     outbound.streamSettings = stream;
+  } else if (useNoise) {
+    outbound.streamSettings = {
+      sockopt: { dialerProxy: 'noise' },
+    };
   }
 
   const canMux =

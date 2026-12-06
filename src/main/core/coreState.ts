@@ -8,8 +8,10 @@ import type { VpnConnection } from '@shared/types';
 export function deriveActiveCore(state: {
   xrayRunning: boolean;
   singBoxRunning: boolean;
+  standaloneSingBox?: boolean;
 }): VpnConnection['activeCore'] {
   if (state.singBoxRunning && state.xrayRunning) return 'sing-box+xray';
+  if (state.standaloneSingBox && state.singBoxRunning && !state.xrayRunning) return 'sing-box';
   if (state.xrayRunning) return 'xray';
   return null;
 }

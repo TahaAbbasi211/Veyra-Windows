@@ -40,17 +40,21 @@ export function isLegacyDefaultInbounds(
 
 export function buildInboundPortChecks(
   prefs: Pick<AppPreferences, 'inbounds' | 'tun' | 'systemProxyMode'>,
+  options?: { standaloneSingBox?: boolean },
 ): LocalPortCheck[] {
   const listenAddr = prefs.inbounds.allowLan ? '0.0.0.0' : '127.0.0.1';
+  const standalone = Boolean(options?.standaloneSingBox);
   const checks: LocalPortCheck[] = [
     { label: 'SOCKS', host: listenAddr, port: prefs.inbounds.socksPort },
     { label: 'HTTP', host: listenAddr, port: prefs.inbounds.httpPort },
-    { label: 'Xray API', host: '127.0.0.1', port: prefs.inbounds.apiPort },
   ];
+  if (!standalone) {
+    checks.push({ label: 'Xray API', host: '127.0.0.1', port: prefs.inbounds.apiPort });
+  }
   if (!prefs.tun.enabled && prefs.systemProxyMode === 'pac') {
     checks.push({ label: 'PAC', host: '127.0.0.1', port: prefs.inbounds.pacPort });
   }
-  if (prefs.tun.enabled && prefs.tun.engine === 'sing-box') {
+  if (standalone || (prefs.tun.enabled && prefs.tun.engine === 'sing-box')) {
     checks.push({ label: 'Clash API', host: '127.0.0.1', port: prefs.inbounds.clashApiPort });
   }
   return checks;

@@ -17,6 +17,7 @@ const PROTOCOLS: ProxyProtocol[] = [
   'TROJAN',
   'SHADOWSOCKS',
   'HYSTERIA2',
+  'TUIC',
   'SOCKS',
   'HTTP',
   'WIREGUARD',
@@ -141,7 +142,7 @@ export function ManualServerModal({
           </Field>
         </div>
 
-        {(form.protocol === 'VLESS' || form.protocol === 'VMESS') && (
+        {(form.protocol === 'VLESS' || form.protocol === 'VMESS' || form.protocol === 'TUIC') && (
           <Field label={t('mfUuid')}>
             <input
               className="neu-input"
@@ -163,7 +164,7 @@ export function ManualServerModal({
           </Field>
         )}
 
-        {(form.protocol === 'TROJAN' || form.protocol === 'SHADOWSOCKS' || form.protocol === 'HYSTERIA2') && (
+        {(form.protocol === 'TROJAN' || form.protocol === 'SHADOWSOCKS' || form.protocol === 'HYSTERIA2' || form.protocol === 'TUIC') && (
           <Field label={t('mfPassword')}>
             <input
               className="neu-input"
@@ -215,7 +216,7 @@ export function ManualServerModal({
                   value={form.security}
                   onChange={(e) => set('security', e.target.value)}
                 >
-                  {form.protocol === 'VLESS'
+                  {form.protocol === 'VLESS' || form.protocol === 'TROJAN'
                     ? ['none', 'tls', 'reality'].map((s) => (
                         <option key={s} value={s}>
                           {s}
@@ -258,15 +259,31 @@ export function ManualServerModal({
               </div>
             )}
 
-            {form.security === 'reality' && (
+            {form.security === 'tls' && (
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-                <Field label={t('mfPublicKey')}>
-                  <input className="neu-input" value={form.publicKey} onChange={(e) => set('publicKey', e.target.value)} />
+                <Field label={t('mfCertPinPcs')}>
+                  <input className="neu-input" value={form.pcs} onChange={(e) => set('pcs', e.target.value)} placeholder="SHA-256 hex or base64" />
                 </Field>
-                <Field label={t('mfShortId')}>
-                  <input className="neu-input" value={form.shortId} onChange={(e) => set('shortId', e.target.value)} />
+                <Field label={t('mfCertVerifyName')}>
+                  <input className="neu-input" value={form.vcn} onChange={(e) => set('vcn', e.target.value)} placeholder="cert.example.com" />
                 </Field>
               </div>
+            )}
+
+            {form.security === 'reality' && (
+              <>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                  <Field label={t('mfPublicKey')}>
+                    <input className="neu-input" value={form.publicKey} onChange={(e) => set('publicKey', e.target.value)} />
+                  </Field>
+                  <Field label={t('mfShortId')}>
+                    <input className="neu-input" value={form.shortId} onChange={(e) => set('shortId', e.target.value)} />
+                  </Field>
+                </div>
+                <Field label={t('mfRealityPqv')}>
+                  <input className="neu-input" value={form.pqv} onChange={(e) => set('pqv', e.target.value)} placeholder="optional mldsa65Verify" />
+                </Field>
+              </>
             )}
           </>
         )}
@@ -304,6 +321,57 @@ export function ManualServerModal({
                 <input className="neu-input" value={form.obfsPassword} onChange={(e) => set('obfsPassword', e.target.value)} />
               </Field>
             )}
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '4px 0' }}>
+              <span style={{ fontSize: 13 }}>{t('mfInsecure')}</span>
+              <NeuSwitch checked={form.insecure} onChange={(v) => set('insecure', v)} />
+            </div>
+          </>
+        )}
+
+        {form.protocol === 'TUIC' && (
+          <>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              <Field label={t('mfSni')}>
+                <input className="neu-input" value={form.sni} onChange={(e) => set('sni', e.target.value)} />
+              </Field>
+              <Field label={t('mfAlpn')}>
+                <input className="neu-input" value={form.alpn} onChange={(e) => set('alpn', e.target.value)} placeholder="h3" />
+              </Field>
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              <Field label={t('mfTuicCongestion')}>
+                <select
+                  className="neu-select"
+                  style={{ width: '100%' }}
+                  value={form.congestionControl}
+                  onChange={(e) => set('congestionControl', e.target.value)}
+                >
+                  {['bbr', 'cubic', 'new_reno'].map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <Field label={t('mfTuicUdpMode')}>
+                <select
+                  className="neu-select"
+                  style={{ width: '100%' }}
+                  value={form.udpRelayMode}
+                  onChange={(e) => set('udpRelayMode', e.target.value)}
+                >
+                  {['native', 'quic'].map((u) => (
+                    <option key={u} value={u}>
+                      {u}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '4px 0' }}>
+              <span style={{ fontSize: 13 }}>{t('mfTuicZeroRtt')}</span>
+              <NeuSwitch checked={form.zeroRtt} onChange={(v) => set('zeroRtt', v)} />
+            </div>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '4px 0' }}>
               <span style={{ fontSize: 13 }}>{t('mfInsecure')}</span>
               <NeuSwitch checked={form.insecure} onChange={(v) => set('insecure', v)} />

@@ -32,6 +32,9 @@ export interface ManualFormState {
   publicKey: string;
   shortId: string;
   spiderX: string;
+  pcs: string;
+  vcn: string;
+  pqv: string;
   ssMethod: string;
   username: string;
   userPassword: string;
@@ -39,6 +42,9 @@ export interface ManualFormState {
   insecure: boolean;
   obfs: string;
   obfsPassword: string;
+  congestionControl: string;
+  udpRelayMode: string;
+  zeroRtt: boolean;
   privateKey: string;
   peerPublicKey: string;
   presharedKey: string;
@@ -64,13 +70,16 @@ export function defaultManualFormState(protocol: ProxyProtocol = 'VLESS'): Manua
     path: '',
     hostHeader: '',
     serviceName: '',
-    security: protocol === 'TROJAN' ? 'tls' : 'none',
+    security: protocol === 'TROJAN' || protocol === 'TUIC' ? 'tls' : 'none',
     sni: '',
-    alpn: '',
+    alpn: protocol === 'TUIC' ? 'h3' : '',
     fingerprint: '',
     publicKey: '',
     shortId: '',
     spiderX: '',
+    pcs: '',
+    vcn: '',
+    pqv: '',
     ssMethod: 'aes-256-gcm',
     username: '',
     userPassword: '',
@@ -78,6 +87,9 @@ export function defaultManualFormState(protocol: ProxyProtocol = 'VLESS'): Manua
     insecure: false,
     obfs: '',
     obfsPassword: '',
+    congestionControl: 'bbr',
+    udpRelayMode: 'native',
+    zeroRtt: false,
     privateKey: '',
     peerPublicKey: '',
     presharedKey: '',
@@ -112,7 +124,16 @@ export function validateManualForm(state: ManualFormState): Set<ManualField> {
     case 'VMESS':
       if (!UUID_REGEX.test(state.uuid.trim())) errors.add('UUID');
       break;
+    case 'TUIC':
+      if (!UUID_REGEX.test(state.uuid.trim())) errors.add('UUID');
+      if (!state.password.trim()) errors.add('PASSWORD');
+      break;
     case 'TROJAN':
+      if (!state.password.trim()) errors.add('PASSWORD');
+      if (state.security.toLowerCase() === 'reality' && !state.publicKey.trim()) {
+        errors.add('REALITY_PUBLIC_KEY');
+      }
+      break;
     case 'HYSTERIA2':
     case 'SHADOWSOCKS':
       if (!state.password.trim()) errors.add('PASSWORD');
@@ -128,6 +149,45 @@ export function validateManualForm(state: ManualFormState): Set<ManualField> {
   return errors;
 }
 
+function buildStreamSecurityQuery(state: ManualFormState, includeFlow: boolean): string[] {
+  const enc = (v: string) => encodeURIComponent(v.trim());
+  const net = state.network.toLowerCase() || 'tcp';
+  const q: string[] = [`type=${enc(net)}`];
+
+  if (net === 'ws' || net === 'xhttp' || net === 'splithttp' || net === 'httpupgrade' || net === 'h2') {
+    if (state.path.trim()) q.push(`path=${enc(state.path)}`);
+    if (state.hostHeader.trim()) q.push(`host=${enc(state.hostHeader)}`);
+  } else if (net === 'grpc' && state.serviceName.trim()) {
+    q.push(`serviceName=${enc(state.serviceName)}`);
+  }
+
+  if (includeFlow && state.flow.trim()) {
+    q.push(`flow=${enc(state.flow)}`);
+  }
+
+  const sec = state.security.toLowerCase();
+  if (sec === 'tls') {
+    q.push('security=tls');
+    if (state.sni.trim()) q.push(`sni=${enc(state.sni)}`);
+    if (state.alpn.trim()) q.push(`alpn=${enc(state.alpn)}`);
+    if (state.fingerprint.trim()) q.push(`fp=${enc(state.fingerprint)}`);
+    if (state.pcs.trim()) q.push(`pcs=${enc(state.pcs)}`);
+    if (state.vcn.trim()) q.push(`vcn=${enc(state.vcn)}`);
+  } else if (sec === 'reality') {
+    q.push('security=reality');
+    if (state.sni.trim()) q.push(`sni=${enc(state.sni)}`);
+    q.push(`pbk=${enc(state.publicKey)}`);
+    q.push(`sid=${enc(state.shortId)}`);
+    if (state.spiderX.trim()) q.push(`spx=${enc(state.spiderX)}`);
+    if (state.fingerprint.trim()) q.push(`fp=${enc(state.fingerprint)}`);
+    if (state.pqv.trim()) q.push(`pqv=${enc(state.pqv)}`);
+  } else {
+    q.push('security=none');
+  }
+
+  return q;
+}
+
 export function manualFormToLink(state: ManualFormState): string | null {
   if (validateManualForm(state).size > 0) return null;
   const host = state.address.trim();
@@ -138,29 +198,7 @@ export function manualFormToLink(state: ManualFormState): string | null {
 
   switch (state.protocol) {
     case 'VLESS': {
-      const q: string[] = [`type=${enc(state.network)}`];
-      if (state.network.toLowerCase() === 'ws' && state.path.trim()) q.push(`path=${enc(state.path)}`);
-      if (state.network.toLowerCase() === 'ws' && state.hostHeader.trim()) q.push(`host=${enc(state.hostHeader)}`);
-      if (state.network.toLowerCase() === 'grpc' && state.serviceName.trim()) {
-        q.push(`serviceName=${enc(state.serviceName)}`);
-      }
-      if (state.flow.trim()) q.push(`flow=${enc(state.flow)}`);
-      const sec = state.security.toLowerCase();
-      if (sec === 'tls') {
-        q.push('security=tls');
-        if (state.sni.trim()) q.push(`sni=${enc(state.sni)}`);
-        if (state.alpn.trim()) q.push(`alpn=${enc(state.alpn)}`);
-        if (state.fingerprint.trim()) q.push(`fp=${enc(state.fingerprint)}`);
-      } else if (sec === 'reality') {
-        q.push('security=reality');
-        if (state.sni.trim()) q.push(`sni=${enc(state.sni)}`);
-        q.push(`pbk=${enc(state.publicKey)}`);
-        q.push(`sid=${enc(state.shortId)}`);
-        if (state.spiderX.trim()) q.push(`spx=${enc(state.spiderX)}`);
-        if (state.fingerprint.trim()) q.push(`fp=${enc(state.fingerprint)}`);
-      } else {
-        q.push('security=none');
-      }
+      const q = buildStreamSecurityQuery(state, true);
       return `vless://${state.uuid.trim()}@${host}:${p}?${q.join('&')}#${label}`;
     }
     case 'VMESS': {
@@ -181,22 +219,13 @@ export function manualFormToLink(state: ManualFormState): string | null {
       if (state.sni.trim()) payload.sni = state.sni.trim();
       if (state.alpn.trim()) payload.alpn = state.alpn.trim();
       if (state.fingerprint.trim()) payload.fp = state.fingerprint.trim();
+      if (state.pcs.trim()) payload.pcs = state.pcs.trim();
+      if (state.vcn.trim()) payload.vcn = state.vcn.trim();
+      if (state.pqv.trim()) payload.pqv = state.pqv.trim();
       return 'vmess://' + ProxyLinkParser.encodeBase64(JSON.stringify(payload));
     }
     case 'TROJAN': {
-      const q: string[] = [`type=${enc(state.network)}`];
-      if (state.security.toLowerCase() === 'none') {
-        q.push('security=none');
-      } else {
-        q.push('security=tls');
-        if (state.sni.trim()) q.push(`sni=${enc(state.sni)}`);
-        if (state.alpn.trim()) q.push(`alpn=${enc(state.alpn)}`);
-        if (state.fingerprint.trim()) q.push(`fp=${enc(state.fingerprint)}`);
-      }
-      if (state.network.toLowerCase() === 'ws' && state.path.trim()) q.push(`path=${enc(state.path)}`);
-      if (state.network.toLowerCase() === 'grpc' && state.serviceName.trim()) {
-        q.push(`serviceName=${enc(state.serviceName)}`);
-      }
+      const q = buildStreamSecurityQuery(state, false);
       return `trojan://${encodeURIComponent(state.password)}@${host}:${p}?${q.join('&')}#${label}`;
     }
     case 'SHADOWSOCKS': {
@@ -216,12 +245,25 @@ export function manualFormToLink(state: ManualFormState): string | null {
       const q: string[] = [];
       if (state.sni.trim()) q.push(`sni=${enc(state.sni)}`);
       if (state.insecure) q.push('insecure=1');
+      if (state.pcs.trim()) q.push(`pcs=${enc(state.pcs)}`);
+      if (state.vcn.trim()) q.push(`vcn=${enc(state.vcn)}`);
       if (state.obfs.trim()) {
         q.push(`obfs=${enc(state.obfs)}`);
         q.push(`obfs-password=${enc(state.obfsPassword)}`);
       }
       const qs = q.length > 0 ? `?${q.join('&')}` : '';
       return `hysteria2://${encodeURIComponent(state.password)}@${host}:${p}${qs}#${label}`;
+    }
+    case 'TUIC': {
+      const q: string[] = [
+        `congestion_control=${enc(state.congestionControl || 'bbr')}`,
+        `udp_relay_mode=${enc(state.udpRelayMode || 'native')}`,
+      ];
+      if (state.sni.trim()) q.push(`sni=${enc(state.sni)}`);
+      if (state.alpn.trim()) q.push(`alpn=${enc(state.alpn)}`);
+      if (state.zeroRtt) q.push('zero_rtt_handshake=1');
+      if (state.insecure) q.push('allow_insecure=1');
+      return `tuic://${state.uuid.trim()}:${encodeURIComponent(state.password)}@${host}:${p}?${q.join('&')}#${label}`;
     }
     case 'WIREGUARD': {
       const q: string[] = [
@@ -264,6 +306,9 @@ export function manualFormFromServer(rawLink: string, displayName: string): Manu
         publicKey: parsed.publicKey ?? '',
         shortId: parsed.shortId ?? '',
         spiderX: parsed.spiderX ?? '',
+        pcs: parsed.pcs ?? '',
+        vcn: parsed.vcn ?? '',
+        pqv: parsed.pqv ?? '',
       };
     case 'VMESS':
       return {
@@ -279,6 +324,9 @@ export function manualFormFromServer(rawLink: string, displayName: string): Manu
         sni: parsed.sni ?? '',
         alpn: parsed.alpn ?? '',
         fingerprint: parsed.fingerprint ?? '',
+        pcs: parsed.pcs ?? '',
+        vcn: parsed.vcn ?? '',
+        pqv: parsed.pqv ?? '',
       };
     case 'TROJAN':
       return {
@@ -286,11 +334,18 @@ export function manualFormFromServer(rawLink: string, displayName: string): Manu
         password: parsed.credential,
         network: parsed.transport,
         path: parsed.path ?? '',
+        hostHeader: parsed.hostHeader ?? '',
         serviceName: parsed.serviceName ?? '',
         security: parsed.security,
         sni: parsed.sni ?? '',
         alpn: parsed.alpn ?? '',
         fingerprint: parsed.fingerprint ?? '',
+        publicKey: parsed.publicKey ?? '',
+        shortId: parsed.shortId ?? '',
+        spiderX: parsed.spiderX ?? '',
+        pcs: parsed.pcs ?? '',
+        vcn: parsed.vcn ?? '',
+        pqv: parsed.pqv ?? '',
       };
     case 'SHADOWSOCKS':
       return {
@@ -321,8 +376,22 @@ export function manualFormFromServer(rawLink: string, displayName: string): Manu
         password: parsed.credential,
         sni: parsed.sni ?? '',
         insecure: parsed.allowInsecure,
+        pcs: parsed.pcs ?? '',
+        vcn: parsed.vcn ?? '',
         obfs: parsed.obfs ?? '',
         obfsPassword: parsed.obfsPassword ?? '',
+      };
+    case 'TUIC':
+      return {
+        ...base,
+        uuid: parsed.credential,
+        password: parsed.tuicPassword ?? '',
+        sni: parsed.sni ?? '',
+        alpn: parsed.alpn ?? 'h3',
+        insecure: parsed.allowInsecure,
+        congestionControl: parsed.congestionControl ?? 'bbr',
+        udpRelayMode: parsed.udpRelayMode ?? 'native',
+        zeroRtt: Boolean(parsed.zeroRtt),
       };
     case 'WIREGUARD':
       return {

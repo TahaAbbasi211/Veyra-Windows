@@ -251,6 +251,27 @@ describe('XrayConfigBuilder (real xray.exe -test validation)', () => {
     validateWithRealXray(cfg);
   });
 
+  it('validates WireGuard with UDP noise outbound against real xray.exe', () => {
+    const wgSrv = ProxyLinkParser.toServer(
+      ProxyLinkParser.parse(
+        'wireguard://198.51.100.1:51820?privateKey=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA%3D&publicKey=BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB%3D&address=10.0.0.2%2F32#WG-Noise',
+      )!,
+      'MANUAL',
+    );
+    const cfg = buildXrayConfig(wgSrv, {
+      mode: 'proxy',
+      preferences: {
+        ...DEFAULT_PREFERENCES,
+        noise: { enabled: true, type: 'rand', packet: '10-20', delay: '10-16' },
+      },
+      geoDataAvailable: false,
+    });
+    const outbounds = cfg.outbounds as any[];
+    expect(outbounds[0].streamSettings.sockopt.dialerProxy).toBe('noise');
+    expect(outbounds.some((o) => o.tag === 'noise' && o.protocol === 'freedom' && Array.isArray(o.settings.noises))).toBe(true);
+    validateWithRealXray(cfg);
+  });
+
   it('offline E2E: proxies live HTTP traffic through real xray.exe without DNS deadlock and reports stats', async () => {
     const echoServer = http.createServer((_req, res) => {
       res.writeHead(200, { 'Content-Type': 'text/plain', Connection: 'close' });

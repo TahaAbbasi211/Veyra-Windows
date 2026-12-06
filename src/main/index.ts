@@ -5,6 +5,7 @@ import { VeyraStore } from './store';
 import { CoreManager } from './core/coreManager';
 import { VeyraTray } from './tray';
 import { registerIpcHandlers } from './ipc';
+import { SubscriptionScheduler } from './core/subscriptionScheduler';
 import { checkIsAdmin } from './windows/admin';
 import type { AppPreferences } from '@shared/types';
 
@@ -17,12 +18,14 @@ if (!gotLock) {
 let mainWindow: BrowserWindow | null = null;
 let tray: VeyraTray | null = null;
 let coreManager: CoreManager | null = null;
+let subScheduler: SubscriptionScheduler | null = null;
 let isQuitting = false;
 let cleanupDone = false;
 
 async function cleanupAndExit(): Promise<void> {
   if (cleanupDone) return;
   cleanupDone = true;
+  subScheduler?.stop();
   globalShortcut.unregisterAll();
   try {
     await coreManager?.dispose();
@@ -177,13 +180,20 @@ app.whenReady().then(async () => {
   });
   tray.init();
 
-  registerIpcHandlers({
+  const { refreshSubscriptionById } = registerIpcHandlers({
     store,
     coreManager,
     getWindow: () => mainWindow,
     onPreferencesChanged: (prefs) => registerShortcuts(prefs, store),
     onTrayRefresh: () => tray?.refresh(),
   });
+
+  subScheduler = new SubscriptionScheduler({
+    getSubscriptions: () => store.getSubscriptions(),
+    getPreferences: () => store.getPreferences(),
+    refreshOne: refreshSubscriptionById,
+  });
+  subScheduler.start();
 
   registerShortcuts(store.getPreferences(), store);
   mainWindow = await createMainWindow(store);

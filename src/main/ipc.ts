@@ -1,12 +1,17 @@
 import fs from 'node:fs';
+import path from 'node:path';
 import { app, clipboard, dialog, ipcMain, shell, type BrowserWindow } from 'electron';
 import { CountryDetect } from '@shared/countryDetect';
 import { ImportAnalyzer } from '@shared/importAnalyzer';
 import { ProxyLinkParser, SubscriptionDecoder } from '@shared/proxyLinkParser';
+import { extractLinksFromRawConfig } from '@shared/rawConfigImporter';
+import { exportBackupPayload, parseBackupPayload } from '@shared/backupCodec';
 import {
   bestServer,
   type AppPreferences,
   type AppStateSnapshot,
+  type AppUpdateInfo,
+  type BackupImportMode,
   type ImportSummary,
   type Server,
   type SubscriptionGroup,
@@ -14,7 +19,19 @@ import {
 import type { VeyraStore } from './store';
 import type { CoreManager } from './core/coreManager';
 import { fetchSubscription } from './core/subscriptionFetcher';
-import { testRealDelayAll, testTcpAll } from './core/latencyTester';
+import {
+  checkExitIp,
+  testRealDelayAll,
+  testServerSpeedMbps,
+  testSingleServer,
+  testTcpAll,
+} from './core/latencyTester';
+import {
+  closeAllClashConnections,
+  closeClashConnection,
+  fetchClashConnections,
+} from './core/clashApiClient';
+import { checkAppUpdate, downloadVerifiedAppUpdate } from './core/appUpdater';
 import {
   checkLatestCoreReleases,
   downloadAndInstallCores,
@@ -30,7 +47,7 @@ export function registerIpcHandlers(options: {
   getWindow: () => BrowserWindow | null;
   onPreferencesChanged: (prefs: AppPreferences) => void;
   onTrayRefresh: () => void;
-}): void {
+}): { refreshSubscriptionById: (subId: string) => Promise<boolean> } {
   const { store, coreManager, getWindow, onPreferencesChanged, onTrayRefresh } = options;
 
   const buildSnapshot = async (): Promise<AppStateSnapshot> => {
@@ -158,40 +175,63 @@ export function registerIpcHandlers(options: {
     }
   });
 
+  const refreshSubscriptionById = async (subId: string): Promise<boolean> => {
+    const sub = store.getData().subscriptions.find((s) => s.id === subId);
+    if (!sub) return false;
+    try {
+      const result = await fetchSubscription(sub.url);
+      let links = SubscriptionDecoder.links(result.body);
+      if (links.length === 0) {
+        links = extractLinksFromRawConfig(result.body);
+      }
+      const prevMap = new Map(store.getServers().map((s) => [s.id, s]));
+      const parsedServers = links
+        .map((l) => ProxyLinkParser.parse(l))
+        .filter((p): p is NonNullable<typeof p> => p !== null)
+        .map((p) => {
+          const srv = ProxyLinkParser.toServer(p, 'SUBSCRIPTION', sub.id);
+          const prev = prevMap.get(srv.id);
+          return prev
+            ? { ...srv, pinned: prev.pinned, latencyMs: prev.latencyMs, realDelayMs: prev.realDelayMs, speedMbps: prev.speedMbps }
+            : srv;
+        });
+
+      if (parsedServers.length === 0) return false;
+
+      const updatedSub: SubscriptionGroup = {
+        ...sub,
+        title: result.info?.title || sub.title,
+        updatedAtMillis: Date.now(),
+        info: result.info,
+      };
+      const otherServers = store
+        .getData()
+        .servers.filter((s) => s.origin === 'MANUAL' || s.subscriptionId !== sub.id);
+      const merged = ImportAnalyzer.merge(otherServers, parsedServers);
+      store.setServers(merged.servers);
+      store.setSubscriptions(
+        store.getData().subscriptions.map((s) => (s.id === sub.id ? updatedSub : s)),
+      );
+      await broadcastSnapshot();
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  ipcMain.handle('veyra:refreshSubscription', async (_e, subId: string) => {
+    const ok = await refreshSubscriptionById(subId);
+    return { ok };
+  });
+
   ipcMain.handle('veyra:refreshAllSubscriptions', async () => {
     const subs = store.getData().subscriptions;
     let refreshed = 0;
     for (const sub of subs) {
-      try {
-        const result = await fetchSubscription(sub.url);
-        const links = SubscriptionDecoder.links(result.body);
-        const parsedServers = links
-          .map((l) => ProxyLinkParser.parse(l))
-          .filter((p): p is NonNullable<typeof p> => p !== null)
-          .map((p) => ProxyLinkParser.toServer(p, 'SUBSCRIPTION', sub.id));
-
-        if (parsedServers.length > 0) {
-          const updatedSub: SubscriptionGroup = {
-            ...sub,
-            title: result.info?.title || sub.title,
-            updatedAtMillis: Date.now(),
-            info: result.info,
-          };
-          const otherServers = store
-            .getData()
-            .servers.filter((s) => s.origin === 'MANUAL' || s.subscriptionId !== sub.id);
-          const merged = ImportAnalyzer.merge(otherServers, parsedServers);
-          store.setServers(merged.servers);
-          store.setSubscriptions(
-            store.getData().subscriptions.map((s) => (s.id === sub.id ? updatedSub : s)),
-          );
-          refreshed++;
-        }
-      } catch {
-        // continue refreshing remaining subscriptions
+      if (await refreshSubscriptionById(sub.id)) {
+        refreshed++;
       }
     }
-    await broadcastSnapshot();
     return { refreshed };
   });
 
@@ -296,6 +336,19 @@ export function registerIpcHandlers(options: {
       return { added: merged.added, duplicates: merged.duplicates, invalid: 0 };
     }
 
+    // Try raw Xray JSON, sing-box JSON, or Clash/Mihomo YAML config import
+    const rawLinks = extractLinksFromRawConfig(trimmed, fileName);
+    if (rawLinks.length > 0) {
+      const parsed = rawLinks
+        .map((l) => ProxyLinkParser.parse(l))
+        .filter((p): p is NonNullable<typeof p> => p !== null)
+        .map((p) => ProxyLinkParser.toServer(p, 'MANUAL'));
+      const merged = ImportAnalyzer.merge(store.getData().servers, parsed);
+      store.setServers(merged.servers);
+      await broadcastSnapshot();
+      return { added: merged.added, duplicates: merged.duplicates, invalid: 0 };
+    }
+
     return { added: 0, duplicates: 0, invalid: 1, message: analysis.reason };
   });
 
@@ -384,7 +437,8 @@ export function registerIpcHandlers(options: {
 
   ipcMain.handle('veyra:testRealDelayAll', async () => {
     const binDir = coreManager.resolveBinDir();
-    const xrayExe = `${binDir}\\xray.exe`;
+    const xrayExe = path.join(binDir, 'xray.exe');
+    const singBoxExe = path.join(binDir, 'sing-box.exe');
     const servers = store.getData().servers;
     const prefs = store.getPreferences();
     const results = await testRealDelayAll(
@@ -397,6 +451,7 @@ export function registerIpcHandlers(options: {
         allowInsecureGlobal: prefs.allowInsecureGlobal,
         defaultFingerprint: prefs.defaultFingerprint,
       },
+      singBoxExe,
     );
     const updated = store.getData().servers.map((s) => {
       if (!results.has(s.id)) return s;
@@ -411,6 +466,182 @@ export function registerIpcHandlers(options: {
     store.setServers(updated);
     coreManager.addEventLog('LATENCY_TESTED', null, 'Real Delay (204)');
     await broadcastSnapshot();
+  });
+
+  ipcMain.handle('veyra:togglePinServer', async (_e, id: string) => {
+    const updated = store.getServers().map((s) => (s.id === id ? { ...s, pinned: !s.pinned } : s));
+    store.setServers(updated);
+    await broadcastSnapshot();
+  });
+
+  ipcMain.handle('veyra:testServerSingle', async (_e, id: string) => {
+    const srv = store.getServers().find((s) => s.id === id);
+    if (!srv) return { latencyMs: null, realDelayMs: null };
+    const binDir = coreManager.resolveBinDir();
+    const xrayExe = path.join(binDir, 'xray.exe');
+    const singBoxExe = path.join(binDir, 'sing-box.exe');
+    const prefs = store.getPreferences();
+    const res = await testSingleServer(srv, xrayExe, singBoxExe, binDir, prefs.delayTestUrl, {
+      allowInsecureGlobal: prefs.allowInsecureGlobal,
+      defaultFingerprint: prefs.defaultFingerprint,
+    });
+    const bestLatency = res.realDelayMs ?? res.latencyMs;
+    const updated = store.getServers().map((s) =>
+      s.id === id
+        ? {
+            ...s,
+            latencyMs: res.latencyMs ?? s.latencyMs,
+            realDelayMs: res.realDelayMs,
+            isHealthy: bestLatency !== null && !s.unsupportedReason,
+          }
+        : s,
+    );
+    store.setServers(updated);
+    coreManager.addEventLog('LATENCY_TESTED', srv.name, res.realDelayMs ? `${res.realDelayMs} ms` : 'Timeout');
+    await broadcastSnapshot();
+    return res;
+  });
+
+  ipcMain.handle('veyra:testServerSpeed', async (_e, id: string) => {
+    const srv = store.getServers().find((s) => s.id === id);
+    if (!srv) return { speedMbps: null };
+    const binDir = coreManager.resolveBinDir();
+    const xrayExe = path.join(binDir, 'xray.exe');
+    const singBoxExe = path.join(binDir, 'sing-box.exe');
+    const prefs = store.getPreferences();
+    const speedMbps = await testServerSpeedMbps(srv, xrayExe, singBoxExe, binDir, prefs.speedTestUrl, {
+      allowInsecureGlobal: prefs.allowInsecureGlobal,
+      defaultFingerprint: prefs.defaultFingerprint,
+    });
+    const updated = store.getServers().map((s) => (s.id === id ? { ...s, speedMbps } : s));
+    store.setServers(updated);
+    await broadcastSnapshot();
+    return { speedMbps };
+  });
+
+  ipcMain.handle('veyra:checkExitIp', async () => {
+    const conn = coreManager.getConnection();
+    const proxyPort = conn.phase === 'CONNECTED' ? store.getPreferences().inbounds.httpPort : null;
+    return checkExitIp(proxyPort);
+  });
+
+  ipcMain.handle('veyra:getActiveConnections', async () => {
+    const port = coreManager.getActiveClashApiPort();
+    if (!port) {
+      return { available: false, downloadTotal: 0, uploadTotal: 0, connections: [] };
+    }
+    try {
+      const snap = await fetchClashConnections(port, 2000);
+      return { available: true, ...snap };
+    } catch {
+      return { available: false, downloadTotal: 0, uploadTotal: 0, connections: [] };
+    }
+  });
+
+  ipcMain.handle('veyra:closeConnection', async (_e, id: string) => {
+    const port = coreManager.getActiveClashApiPort();
+    if (port) {
+      await closeClashConnection(port, id).catch(() => undefined);
+    }
+  });
+
+  ipcMain.handle('veyra:closeAllConnections', async () => {
+    const port = coreManager.getActiveClashApiPort();
+    if (port) {
+      await closeAllClashConnections(port).catch(() => undefined);
+    }
+  });
+
+  ipcMain.handle('veyra:checkAppUpdate', () => {
+    return checkAppUpdate(app.getVersion(), Boolean(process.env.PORTABLE_EXECUTABLE_FILE));
+  });
+
+  ipcMain.handle('veyra:downloadAppUpdate', async (_e, update: AppUpdateInfo) => {
+    const destDir = path.join(app.getPath('downloads'), 'Veyra-Updates');
+    const result = await downloadVerifiedAppUpdate(update, destDir, (progress) => {
+      const win = getWindow();
+      if (win && !win.isDestroyed()) {
+        win.webContents.send('veyra:appUpdateProgress', progress);
+      }
+    });
+    shell.showItemInFolder(result.filePath);
+    return result;
+  });
+
+  ipcMain.handle('veyra:exportBackup', async () => {
+    const win = getWindow();
+    const stamp = new Date().toISOString().slice(0, 10);
+    const opts: Electron.SaveDialogOptions = {
+      title: 'Export Veyra Backup',
+      defaultPath: `veyra-backup-${stamp}.json`,
+      filters: [{ name: 'Veyra Backup JSON', extensions: ['json'] }],
+    };
+    const res = win ? await dialog.showSaveDialog(win, opts) : await dialog.showSaveDialog(opts);
+    if (res.canceled || !res.filePath) return { saved: false };
+    const payload = exportBackupPayload(store.getData());
+    fs.writeFileSync(res.filePath, payload, 'utf-8');
+    return { saved: true, filePath: res.filePath };
+  });
+
+  ipcMain.handle('veyra:importBackup', async (_e, mode: BackupImportMode) => {
+    const win = getWindow();
+    const opts: Electron.OpenDialogOptions = {
+      title: 'Import Veyra Backup',
+      filters: [{ name: 'Veyra Backup JSON', extensions: ['json'] }],
+      properties: ['openFile'],
+    };
+    const res = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts);
+    if (res.canceled || res.filePaths.length === 0) {
+      return { ok: false, canceled: true };
+    }
+    const raw = fs.readFileSync(res.filePaths[0], 'utf-8');
+    const backup = parseBackupPayload(raw);
+
+    if (coreManager.getConnection().phase !== 'DISCONNECTED') {
+      await coreManager.disconnect();
+    }
+
+    const repairedServers = backup.servers.map((s) => {
+      let next = s;
+      if (!next.countryCode || next.countryCode === 'ZZ') {
+        const detected = CountryDetect.fromServerName(next.name ?? '');
+        if (detected) next = { ...next, countryCode: detected.code };
+      }
+      if (next.protocol === 'TUIC' && next.unsupportedReason?.includes('Xray-core')) {
+        next = { ...next, unsupportedReason: null, isHealthy: true };
+      }
+      return next;
+    });
+
+    if (mode === 'replace') {
+      store.setPreferences(backup.preferences);
+      store.setSubscriptions(backup.subscriptions);
+      store.setServers(repairedServers);
+      store.setSelection(backup.activeServerId);
+    } else {
+      const existingSubs = store.getSubscriptions();
+      const seenSubIds = new Set(existingSubs.map((s) => s.id));
+      const nextSubs = [...existingSubs];
+      for (const sub of backup.subscriptions) {
+        if (!seenSubIds.has(sub.id)) {
+          seenSubIds.add(sub.id);
+          nextSubs.push(sub);
+        }
+      }
+      store.setSubscriptions(nextSubs);
+      const merged = ImportAnalyzer.merge(store.getServers(), repairedServers);
+      store.setServers(merged.servers);
+    }
+
+    const nextPrefs = store.getPreferences();
+    applyWindowsAutoStart(nextPrefs.startWithWindows, nextPrefs.startMinimized);
+    onPreferencesChanged(nextPrefs);
+    await broadcastSnapshot();
+    return {
+      ok: true,
+      serversCount: store.getServers().length,
+      subscriptionsCount: store.getSubscriptions().length,
+    };
   });
 
   ipcMain.handle('veyra:clearLogs', async () => {
@@ -521,4 +752,6 @@ export function registerIpcHandlers(options: {
       win.webContents.send('veyra:coreLogs', coreManager.getCoreLogs());
     }
   });
+
+  return { refreshSubscriptionById };
 }

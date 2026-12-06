@@ -35,6 +35,10 @@ export interface ParsedProxy {
   obfsPassword?: string | null;
   mport?: string | null;
   pinSha256?: string | null;
+  tuicPassword?: string | null;
+  congestionControl?: string | null;
+  udpRelayMode?: string | null;
+  zeroRtt?: boolean;
   unsupportedReason?: string | null;
 }
 
@@ -322,7 +326,7 @@ export const ProxyLinkParser = {
       if (lower.startsWith('socks5://') || lower.startsWith('socks://')) return parseSocks(link);
       if (lower.startsWith('wireguard://')) return parseWireguard(link);
       if (lower.startsWith('http://')) return parseHttpProxy(link);
-      if (lower.startsWith('tuic://')) return parseTuicUnsupported(link);
+      if (lower.startsWith('tuic://')) return parseTuic(link);
       return null;
     } catch {
       return null;
@@ -728,22 +732,35 @@ function parseVmess(link: string): ParsedProxy | null {
   };
 }
 
-function parseTuicUnsupported(link: string): ParsedProxy | null {
+function parseTuic(link: string): ParsedProxy | null {
   const parts = parseUrlParts(link);
-  const host = parts?.host ?? 'unknown';
-  const port = parts?.port ?? 443;
+  if (!parts || !parts.host) return null;
+  const rawUser = decodeURIComponentSafe(parts.userInfo);
+  const sep = rawUser.indexOf(':');
+  const uuid = (sep >= 0 ? rawUser.slice(0, sep) : rawUser).trim();
+  const password = sep >= 0 ? rawUser.slice(sep + 1) : '';
+  if (!uuid) return null;
+  const port = parts.port ?? 443;
+  const query = parseQuery(parts.rawQuery);
   return {
     protocol: 'TUIC',
-    name: parts ? nameOf(parts.rawFragment, host, port) : 'TUIC Server',
-    host,
+    name: nameOf(parts.rawFragment, parts.host, port),
+    host: parts.host,
     port,
     rawLink: link,
-    credential: decodeURIComponentSafe(parts?.userInfo ?? ''),
+    credential: uuid,
+    tuicPassword: password,
+    method: 'tuic',
     transport: 'quic',
     security: 'tls',
-    allowInsecure: false,
+    sni: query['sni'] || null,
+    alpn: query['alpn'] || 'h3',
+    allowInsecure: insecure(query),
+    congestionControl: query['congestion_control'] || query['congestionControl'] || 'bbr',
+    udpRelayMode: query['udp_relay_mode'] || query['udpRelayMode'] || 'native',
+    zeroRtt: isTruthyFlag(query['zero_rtt_handshake'] ?? query['reduce_rtt']),
     alterId: 0,
-    unsupportedReason: 'TUIC is not supported by Xray-core.',
+    unsupportedReason: null,
   };
 }
 

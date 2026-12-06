@@ -40,6 +40,10 @@ function deepMergePreferences(saved?: Partial<AppPreferences>): AppPreferences {
       ...DEFAULT_PREFERENCES.fragment,
       ...(saved.fragment ?? {}),
     },
+    noise: {
+      ...DEFAULT_PREFERENCES.noise,
+      ...(saved.noise ?? {}),
+    },
     mux: {
       ...DEFAULT_PREFERENCES.mux,
       ...(saved.mux ?? {}),
@@ -75,13 +79,17 @@ export class VeyraStore {
       const parsed = JSON.parse(raw) as Partial<PersistedData>;
       const servers: Server[] = Array.isArray(parsed.servers)
         ? parsed.servers.map((s) => {
-            if (!s.countryCode || s.countryCode === 'ZZ') {
-              const detected = CountryDetect.fromServerName(s.name ?? '');
+            let next = s;
+            if (!next.countryCode || next.countryCode === 'ZZ') {
+              const detected = CountryDetect.fromServerName(next.name ?? '');
               if (detected) {
-                return { ...s, countryCode: detected.code };
+                next = { ...next, countryCode: detected.code };
               }
             }
-            return s;
+            if (next.protocol === 'TUIC' && next.unsupportedReason?.includes('Xray-core')) {
+              next = { ...next, unsupportedReason: null, isHealthy: true };
+            }
+            return next;
           })
         : [];
       return {

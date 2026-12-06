@@ -13,6 +13,7 @@ const LINK_SCHEMES = [
   'ss://',
   'hysteria2://',
   'hy2://',
+  'tuic://',
   'socks5://',
   'socks://',
   'wireguard://',
@@ -75,7 +76,7 @@ export const ImportAnalyzer = {
     return { servers: [...existing, ...fresh], added: fresh.length, duplicates };
   },
 
-  isCoreRunnable(protocol: ProxyProtocol): boolean {
-    return protocol !== 'TUIC';
+  isCoreRunnable(_protocol: ProxyProtocol): boolean {
+    return true;
   },
 };

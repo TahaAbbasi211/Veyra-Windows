@@ -2,20 +2,25 @@
 import {
   Cpu,
   Download,
+  ExternalLink,
   FolderOpen,
   Globe,
   HardDrive,
   Laptop,
   Palette,
   RefreshCw,
+  RotateCcw,
   Shield,
   ShieldAlert,
   Sparkles,
+  Upload,
 } from 'lucide-react';
 import {
   DEFAULT_PREFERENCES,
   type AppPreferences,
   type AppStateSnapshot,
+  type AppUpdateInfo,
+  type AppUpdateProgress,
   type CoreDownloadProgress,
   type DnsMode,
   type LanguageMode,
@@ -86,15 +91,85 @@ function CommitInput({
   );
 }
 
+function HotkeyRecorder({
+  value,
+  placeholder,
+  resetLabel,
+  defaultValue,
+  onChange,
+}: {
+  value: string;
+  placeholder: string;
+  resetLabel: string;
+  defaultValue: string;
+  onChange: (next: string) => void;
+}) {
+  const [capturing, setCapturing] = useState(false);
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.key === 'Escape') {
+      setCapturing(false);
+      e.currentTarget.blur();
+      return;
+    }
+    if (e.key === 'Backspace' || e.key === 'Delete') {
+      onChange('');
+      return;
+    }
+    const ignoreKeys = ['Control', 'Shift', 'Alt', 'Meta', 'CapsLock', 'Tab'];
+    if (ignoreKeys.includes(e.key)) return;
+
+    const mods: string[] = [];
+    if (e.ctrlKey || e.metaKey) mods.push('CommandOrControl');
+    if (e.altKey) mods.push('Alt');
+    if (e.shiftKey) mods.push('Shift');
+
+    let keyName = e.key.length === 1 ? e.key.toUpperCase() : e.key;
+    if (keyName === ' ') keyName = 'Space';
+    if (mods.length === 0 && !/^F\d{1,2}$/i.test(keyName)) return;
+
+    onChange([...mods, keyName].join('+'));
+    setCapturing(false);
+    e.currentTarget.blur();
+  };
+
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+      <input
+        readOnly
+        className="neu-input"
+        style={{ width: 210, height: 34, fontSize: 12, cursor: 'pointer' }}
+        value={capturing ? placeholder : value || 'None'}
+        onFocus={() => setCapturing(true)}
+        onBlur={() => setCapturing(false)}
+        onKeyDown={handleKeyDown}
+      />
+      <button
+        type="button"
+        className="neu-soft-btn"
+        style={{ minHeight: 34, padding: '4px 10px', fontSize: 12 }}
+        onClick={() => onChange(defaultValue)}
+        title={resetLabel}
+      >
+        <RotateCcw size={13} />
+      </button>
+    </div>
+  );
+}
+
 export function SettingsPage({
   snapshot,
   downloadProgress,
+  appUpdateProgress,
   onUpdatePrefs,
   onElevate,
   onNotify,
 }: {
   snapshot: AppStateSnapshot;
   downloadProgress: CoreDownloadProgress | null;
+  appUpdateProgress: AppUpdateProgress | null;
   onUpdatePrefs: (patch: Partial<AppPreferences>, reconnect?: boolean) => void;
   onElevate: () => void;
   onNotify: (msg: string) => void;
@@ -104,6 +179,39 @@ export function SettingsPage({
   const [checking, setChecking] = useState(false);
   const [latestInfo, setLatestInfo] = useState<{ xray: string; singBox: string } | null>(null);
   const [downloading, setDownloading] = useState(false);
+  const [checkingApp, setCheckingApp] = useState(false);
+  const [appUpdateInfo, setAppUpdateInfo] = useState<AppUpdateInfo | null>(null);
+  const [downloadingApp, setDownloadingApp] = useState(false);
+
+  const handleCheckAppUpdate = async () => {
+    setCheckingApp(true);
+    try {
+      const info = await window.veyra.checkAppUpdate();
+      setAppUpdateInfo(info);
+      onNotify(
+        info.hasUpdate
+          ? `Update available: v${info.latestVersion}`
+          : t('settingsAppUpdateUpToDate'),
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCheckingApp(false);
+    }
+  };
+
+  const handleDownloadAppUpdate = async () => {
+    if (!appUpdateInfo) return;
+    setDownloadingApp(true);
+    try {
+      const res = await window.veyra.downloadAppUpdate(appUpdateInfo);
+      onNotify(`Verified update saved: ${res.filePath}`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDownloadingApp(false);
+    }
+  };
 
   const handleCheckUpdates = async () => {
     setChecking(true);
@@ -338,33 +446,105 @@ export function SettingsPage({
           onChange={(enabled) => onUpdatePrefs({ fragment: { ...preferences.fragment, enabled } }, true)}
         />
         {preferences.fragment.enabled && (
+          <div style={{ padding: '12px 18px', borderBottom: '1px solid var(--card-border)', display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+              <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>{t('settingsFragPresets')}:</span>
+              {[
+                { label: 'Balanced (10-20)', packets: 'tlshello', length: '10-20', interval: '10-20' },
+                { label: 'Aggressive IR (1-3)', packets: '1-3', length: '5-10', interval: '5-15' },
+                { label: 'Small Chunks (5-10)', packets: 'tlshello', length: '5-10', interval: '10-20' },
+              ].map((preset) => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  className="neu-soft-btn"
+                  style={{ minHeight: 28, padding: '3px 10px', fontSize: 11.5 }}
+                  onClick={() =>
+                    onUpdatePrefs(
+                      { fragment: { enabled: true, packets: preset.packets, length: preset.length, interval: preset.interval } },
+                      true,
+                    )
+                  }
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10 }}>
+              <label style={{ fontSize: 12 }}>
+                Packets
+                <CommitInput
+                  style={{ height: 34, marginTop: 4 }}
+                  value={preferences.fragment.packets}
+                  onCommit={(packets) => onUpdatePrefs({ fragment: { ...preferences.fragment, packets } }, true)}
+                />
+              </label>
+              <label style={{ fontSize: 12 }}>
+                Length
+                <CommitInput
+                  style={{ height: 34, marginTop: 4 }}
+                  value={preferences.fragment.length}
+                  onCommit={(length) => onUpdatePrefs({ fragment: { ...preferences.fragment, length } }, true)}
+                />
+              </label>
+              <label style={{ fontSize: 12 }}>
+                Interval (ms)
+                <CommitInput
+                  style={{ height: 34, marginTop: 4 }}
+                  value={preferences.fragment.interval}
+                  onCommit={(interval) => onUpdatePrefs({ fragment: { ...preferences.fragment, interval } }, true)}
+                />
+              </label>
+            </div>
+          </div>
+        )}
+        <SettingSwitchRow
+          title={t('settingsNoise')}
+          subtitle={t('settingsNoiseSub')}
+          checked={preferences.noise.enabled}
+          onChange={(enabled) => onUpdatePrefs({ noise: { ...preferences.noise, enabled } }, true)}
+        />
+        {preferences.noise.enabled && (
           <div style={{ padding: '12px 18px', borderBottom: '1px solid var(--card-border)', display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10 }}>
             <label style={{ fontSize: 12 }}>
-              Packets
+              Type
+              <select
+                className="neu-select"
+                style={{ width: '100%', height: 34, marginTop: 4 }}
+                value={preferences.noise.type}
+                onChange={(e) =>
+                  onUpdatePrefs({ noise: { ...preferences.noise, type: e.target.value as 'rand' | 'str' | 'base64' } }, true)
+                }
+              >
+                <option value="rand">rand</option>
+                <option value="str">str</option>
+                <option value="base64">base64</option>
+              </select>
+            </label>
+            <label style={{ fontSize: 12 }}>
+              Packet
               <CommitInput
                 style={{ height: 34, marginTop: 4 }}
-                value={preferences.fragment.packets}
-                onCommit={(packets) => onUpdatePrefs({ fragment: { ...preferences.fragment, packets } }, true)}
+                value={preferences.noise.packet}
+                onCommit={(packet) => onUpdatePrefs({ noise: { ...preferences.noise, packet } }, true)}
               />
             </label>
             <label style={{ fontSize: 12 }}>
-              Length
+              Delay (ms)
               <CommitInput
                 style={{ height: 34, marginTop: 4 }}
-                value={preferences.fragment.length}
-                onCommit={(length) => onUpdatePrefs({ fragment: { ...preferences.fragment, length } }, true)}
-              />
-            </label>
-            <label style={{ fontSize: 12 }}>
-              Interval (ms)
-              <CommitInput
-                style={{ height: 34, marginTop: 4 }}
-                value={preferences.fragment.interval}
-                onCommit={(interval) => onUpdatePrefs({ fragment: { ...preferences.fragment, interval } }, true)}
+                value={preferences.noise.delay}
+                onCommit={(delay) => onUpdatePrefs({ noise: { ...preferences.noise, delay } }, true)}
               />
             </label>
           </div>
         )}
+        <SettingSwitchRow
+          title={t('settingsAutoFailover')}
+          subtitle={t('settingsAutoFailoverSub')}
+          checked={preferences.autoFailover}
+          onChange={(autoFailover) => onUpdatePrefs({ autoFailover })}
+        />
         <SettingSwitchRow
           title={t('settingsMux')}
           subtitle={t('settingsMuxSub')}
@@ -379,6 +559,7 @@ export function SettingsPage({
         />
         <SettingSwitchRow
           title={t('settingsAllowInsecure')}
+          subtitle={t('settingsAllowInsecureSub')}
           checked={preferences.allowInsecureGlobal}
           onChange={(allowInsecureGlobal) => onUpdatePrefs({ allowInsecureGlobal }, true)}
         />
@@ -395,11 +576,18 @@ export function SettingsPage({
             ))}
           </select>
         </SettingControlRow>
-        <SettingControlRow title={t('settingsDelayUrl')} last>
+        <SettingControlRow title={t('settingsDelayUrl')}>
           <CommitInput
             style={{ width: 290, height: 36 }}
             value={preferences.delayTestUrl}
             onCommit={(delayTestUrl) => onUpdatePrefs({ delayTestUrl })}
+          />
+        </SettingControlRow>
+        <SettingControlRow title={t('settingsSpeedUrl')} last>
+          <CommitInput
+            style={{ width: 290, height: 36 }}
+            value={preferences.speedTestUrl}
+            onCommit={(speedTestUrl) => onUpdatePrefs({ speedTestUrl })}
           />
         </SettingControlRow>
       </VeyraCard>
@@ -466,11 +654,80 @@ export function SettingsPage({
           checked={preferences.autoConnect}
           onChange={(autoConnect) => onUpdatePrefs({ autoConnect })}
         />
-        <SettingControlRow title={`${t('settingsHotkeys')} (Connect / TUN)`} last>
-          <span style={{ fontSize: 12.5, color: 'var(--text-secondary)', fontWeight: 600 }}>
-            Ctrl+Alt+V  /  Ctrl+Alt+T
-          </span>
+        <SettingControlRow title={t('settingsHotkeyConnect')}>
+          <HotkeyRecorder
+            value={preferences.hotkeyToggleConnect}
+            defaultValue={DEFAULT_PREFERENCES.hotkeyToggleConnect}
+            placeholder={t('settingsHotkeyHint')}
+            resetLabel={t('settingsHotkeyReset')}
+            onChange={(hotkeyToggleConnect) => onUpdatePrefs({ hotkeyToggleConnect })}
+          />
         </SettingControlRow>
+        <SettingControlRow title={t('settingsHotkeyTun')} last>
+          <HotkeyRecorder
+            value={preferences.hotkeyToggleTun}
+            defaultValue={DEFAULT_PREFERENCES.hotkeyToggleTun}
+            placeholder={t('settingsHotkeyHint')}
+            resetLabel={t('settingsHotkeyReset')}
+            onChange={(hotkeyToggleTun) => onUpdatePrefs({ hotkeyToggleTun })}
+          />
+        </SettingControlRow>
+      </VeyraCard>
+
+      {/* 5b. Backup & Restore */}
+      <SectionHeader title={t('settingsBackupSection')} />
+      <VeyraCard>
+        <p style={{ margin: '0 0 12px', fontSize: 12.5, color: 'var(--text-secondary)' }}>
+          {t('settingsBackupSub')}
+        </p>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
+          <button
+            type="button"
+            className="neu-primary-btn"
+            style={{ height: 38 }}
+            onClick={async () => {
+              try {
+                const res = await window.veyra.exportBackup();
+                if (res.saved) onNotify(`Backup saved: ${res.filePath}`);
+              } catch (err) {
+                onNotify(err instanceof Error ? err.message : String(err));
+              }
+            }}
+          >
+            <Download size={15} />
+            {t('settingsBackupExport')}
+          </button>
+          <button
+            type="button"
+            className="neu-soft-btn"
+            onClick={async () => {
+              try {
+                const res = await window.veyra.importBackup('merge');
+                if (res.ok) onNotify(`Merged backup (${res.serversCount} servers total).`);
+              } catch (err) {
+                onNotify(err instanceof Error ? err.message : String(err));
+              }
+            }}
+          >
+            <Upload size={15} />
+            {t('settingsBackupMerge')}
+          </button>
+          <button
+            type="button"
+            className="neu-soft-btn is-danger"
+            onClick={async () => {
+              try {
+                const res = await window.veyra.importBackup('replace');
+                if (res.ok) onNotify(`Restored backup (${res.serversCount} servers).`);
+              } catch (err) {
+                onNotify(err instanceof Error ? err.message : String(err));
+              }
+            }}
+          >
+            <Upload size={15} />
+            {t('settingsBackupReplace')}
+          </button>
+        </div>
       </VeyraCard>
 
       {/* 6. Appearance & Language */}
@@ -507,17 +764,64 @@ export function SettingsPage({
         />
       </VeyraCard>
 
-      {/* 7. About & Licenses */}
+      {/* 7. About, Updates & Licenses */}
       <SectionHeader title={t('settingsAboutSection')} />
       <VeyraCard>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 }}>
-          <Cpu size={18} color="var(--accent-idle)" />
-          <strong style={{ fontSize: 15 }}>Veyra for Windows v0.1.4</strong>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10, marginBottom: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <Cpu size={18} color="var(--accent-idle)" />
+            <strong style={{ fontSize: 15 }}>Veyra for Windows v0.2.0</strong>
+          </div>
+          {appUpdateInfo && (
+            <StatusPill
+              text={appUpdateInfo.hasUpdate ? `v${appUpdateInfo.latestVersion} available` : `Up to date (v${appUpdateInfo.currentVersion})`}
+              color={appUpdateInfo.hasUpdate ? 'var(--warning)' : 'var(--success)'}
+            />
+          )}
         </div>
         <p style={{ margin: 0, fontSize: 13, color: 'var(--text-secondary)', lineHeight: 1.6 }}>
           {t('aboutBody')}
         </p>
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 12, fontSize: 12, color: 'var(--text-muted)' }}>
+
+        {appUpdateProgress && !appUpdateProgress.done && (
+          <div style={{ marginTop: 12 }}>
+            <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 5 }}>{appUpdateProgress.stage}</div>
+            <div className="neu-inset-sm" style={{ height: 8, overflow: 'hidden' }}>
+              <div style={{ width: `${appUpdateProgress.percent}%`, height: '100%', background: 'var(--accent-idle)' }} />
+            </div>
+          </div>
+        )}
+
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, marginTop: 12 }}>
+          <button type="button" className="neu-soft-btn" disabled={checkingApp} onClick={() => void handleCheckAppUpdate()}>
+            <RefreshCw size={15} className={checkingApp ? 'spin-anim' : ''} />
+            {t('settingsAppUpdateCheck')}
+          </button>
+          {appUpdateInfo?.hasUpdate && appUpdateInfo.assetUrl && appUpdateInfo.sumsUrl && (
+            <button
+              type="button"
+              className="neu-primary-btn"
+              style={{ height: 38 }}
+              disabled={downloadingApp}
+              onClick={() => void handleDownloadAppUpdate()}
+            >
+              <Download size={15} />
+              {t('settingsAppUpdateDownload', appUpdateInfo.latestVersion)}
+            </button>
+          )}
+          {appUpdateInfo && (
+            <button
+              type="button"
+              className="neu-soft-btn"
+              onClick={() => void window.veyra.openExternal(appUpdateInfo.releaseUrl)}
+            >
+              <ExternalLink size={14} />
+              {t('settingsAppUpdateOpenRelease')}
+            </button>
+          )}
+        </div>
+
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 14, fontSize: 12, color: 'var(--text-muted)' }}>
           <span><HardDrive size={12} style={{ verticalAlign: 'middle' }} /> Xray-core (MPL-2.0)</span>
           <span>• sing-box (GPL-3.0)</span>
           <span>• Wintun Driver</span>

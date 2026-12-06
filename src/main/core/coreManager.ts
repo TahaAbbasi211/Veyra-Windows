@@ -16,11 +16,14 @@ import {
   type VpnErrorCategory,
 } from '@shared/types';
 import { buildXrayConfig } from './xrayConfigBuilder';
-import { buildSingBoxLaunch } from './singBoxLaunch';
+import { buildSingBoxLaunch, buildSingBoxStandaloneLaunch } from './singBoxLaunch';
 import { PacServer } from '../windows/pacServer';
 import { applyWindowsProxy, clearWindowsProxy, readWindowsProxySnapshot, restoreWindowsProxySnapshot, type WindowsProxySnapshot } from '../windows/systemProxy';
 import { createIdempotentRunner, runProxyCleanup } from './cleanupRunner';
 import { deriveActiveCore } from './coreState';
+import { fetchClashConnections } from './clashApiClient';
+import { FailoverGuard, pickNextFailoverServer } from './failover';
+import { probeHttpThroughProxy } from './latencyTester';
 import { appendCoreErrorSnippet, buildInboundPortChecks, findConflictingPorts, formatCoreExitError, isLegacyDefaultInbounds, MODERN_INBOUND_PORTS } from './portCheck';
 import type { VeyraStore } from '../store';
 
@@ -51,8 +54,12 @@ export class CoreManager extends EventEmitter {
   private xrayProc: ChildProcess | null = null;
   private singBoxProc: ChildProcess | null = null;
   private statsInterval: NodeJS.Timeout | null = null;
+  private healthInterval: NodeJS.Timeout | null = null;
   private clashStreamReq: http.ClientRequest | null = null;
   private watchdogTimer: NodeJS.Timeout | null = null;
+  private readonly failoverGuard = new FailoverGuard({ failureThreshold: 2, minSwitchIntervalMs: 15000 });
+  private readonly recentlyFailedIds = new Set<string>();
+  private failoverInFlight = false;
 
   private prevDownBytes = 0;
   private prevUpBytes = 0;
@@ -102,6 +109,11 @@ export class CoreManager extends EventEmitter {
 
   getConnection(): VpnConnection {
     return this.connection;
+  }
+
+  getActiveClashApiPort(): number | null {
+    if (this.singBoxProc === null || this.connection.phase !== 'CONNECTED') return null;
+    return this.store.getPreferences().inbounds.clashApiPort;
   }
 
   getLogs(): LogEntry[] {
@@ -242,12 +254,16 @@ export class CoreManager extends EventEmitter {
     return data.servers.find((s) => s.id === data.activeServerId) ?? bestServer(data.servers);
   }
 
-  async connect(explicitServer?: Server): Promise<void> {
-    if (this.connection.phase === 'CONNECTING' || this.connection.phase === 'DISCONNECTING') {
-      return;
-    }
-    if (this.connection.phase === 'CONNECTED') {
-      await this.disconnect();
+  async connect(explicitServer?: Server, options?: { isFailover?: boolean }): Promise<void> {
+    if (!options?.isFailover) {
+      if (this.connection.phase === 'CONNECTING' || this.connection.phase === 'DISCONNECTING') {
+        return;
+      }
+      if (this.connection.phase === 'CONNECTED') {
+        await this.disconnect();
+      }
+      this.recentlyFailedIds.clear();
+      this.failoverGuard.reset();
     }
 
     const server = explicitServer ?? this.resolveActiveServer();
@@ -260,6 +276,7 @@ export class CoreManager extends EventEmitter {
       return;
     }
 
+    const standaloneSingBox = server.protocol === 'TUIC';
     let prefs = this.store.getPreferences();
     if (prefs.tun.enabled && !this.isAdmin) {
       this.updateConnection({
@@ -281,12 +298,21 @@ export class CoreManager extends EventEmitter {
       fs.existsSync(path.join(binDir, 'geoip.dat')) &&
       fs.existsSync(path.join(binDir, 'geosite.dat'));
 
-    if (!fs.existsSync(xrayExe)) {
+    if (!standaloneSingBox && !fs.existsSync(xrayExe)) {
       this.updateConnection({
         phase: 'ERROR',
         server,
         errorCategory: 'CORE_STOPPED',
         errorMessage: `xray.exe was not found in ${binDir}. Open Settings → Core Manager to download it.`,
+      });
+      return;
+    }
+    if (standaloneSingBox && !fs.existsSync(singBoxExe)) {
+      this.updateConnection({
+        phase: 'ERROR',
+        server,
+        errorCategory: 'CORE_STOPPED',
+        errorMessage: `sing-box.exe was not found in ${binDir}. TUIC requires sing-box. Download cores from Settings → Core Manager.`,
       });
       return;
     }
@@ -347,7 +373,7 @@ export class CoreManager extends EventEmitter {
     let singBoxClosed: Promise<void> = Promise.resolve();
 
     try {
-      let conflicts = await findConflictingPorts(buildInboundPortChecks(prefs));
+      let conflicts = await findConflictingPorts(buildInboundPortChecks(prefs, { standaloneSingBox }));
       if (!this.isCurrentAttempt(attempt)) {
         await this.cleanupAbortedAttempt(spawnedXray, spawnedSingBox);
         return;
@@ -355,7 +381,9 @@ export class CoreManager extends EventEmitter {
       if (conflicts.length > 0 && isLegacyDefaultInbounds(prefs.inbounds)) {
         const migratedInbounds = { ...prefs.inbounds, ...MODERN_INBOUND_PORTS };
         const migratedPrefs = { ...prefs, inbounds: migratedInbounds };
-        const migratedConflicts = await findConflictingPorts(buildInboundPortChecks(migratedPrefs));
+        const migratedConflicts = await findConflictingPorts(
+          buildInboundPortChecks(migratedPrefs, { standaloneSingBox }),
+        );
         if (!this.isCurrentAttempt(attempt)) {
           await this.cleanupAbortedAttempt(spawnedXray, spawnedSingBox);
           return;
@@ -381,76 +409,160 @@ export class CoreManager extends EventEmitter {
 
       const runtimeDir = path.join(this.userDataDir, 'runtime');
       fs.mkdirSync(runtimeDir, { recursive: true });
-      const xrayMode = !prefs.tun.enabled
-        ? 'proxy'
-        : prefs.tun.engine === 'xray'
-          ? 'xray-tun'
-          : 'tun-upstream';
 
-      const xrayCfg = buildXrayConfig(server, {
-        mode: xrayMode,
-        preferences: prefs,
-        geoDataAvailable: geoAvailable,
-      });
-      if (prefs.allowInsecureGlobal) {
-        this.appendCoreLog(
-          'veyra',
-          'warning',
-          'Xray-core 26+ removed allowInsecure; ignoring global Allow Insecure to prevent core crash (use pcs/vcn in share links for custom certificates).',
-        );
-      }
-      const xrayCfgPath = path.join(runtimeDir, 'xray-config.json');
-      fs.writeFileSync(xrayCfgPath, JSON.stringify(xrayCfg, null, 2), 'utf-8');
+      const spawnSingBoxProcess = (launch: ReturnType<typeof buildSingBoxLaunch>, modeLabel: string) => {
+        fs.writeFileSync(launch.configPath, JSON.stringify(launch.config, null, 2), 'utf-8');
+        this.appendCoreLog('veyra', 'info', `Starting sing-box (${modeLabel}) for ${server.name}`);
+        const proc = spawn(launch.exe, launch.args, {
+          cwd: binDir,
+          windowsHide: true,
+          env: launch.env,
+        });
+        this.singBoxProc = proc;
+        let resolveClosed!: () => void;
+        singBoxClosed = new Promise<void>((resolve) => {
+          resolveClosed = resolve;
+        });
+        proc.stdout?.on('data', (d: Buffer) => {
+          const text = d.toString('utf-8');
+          earlySingBoxError = appendCoreErrorSnippet(earlySingBoxError, text, 'stdout');
+          this.appendCoreLog('sing-box', 'info', text);
+        });
+        proc.stderr?.on('data', (d: Buffer) => {
+          const text = d.toString('utf-8');
+          earlySingBoxError = appendCoreErrorSnippet(earlySingBoxError, text, 'stderr');
+          this.appendCoreLog('sing-box', 'error', text);
+        });
+        proc.on('exit', () => {
+          if (this.singBoxProc === proc) this.singBoxProc = null;
+        });
+        proc.on('close', (code) => {
+          resolveClosed();
+          if (this.singBoxProc === proc) this.singBoxProc = null;
+          if (
+            this.isCurrentAttempt(attempt) &&
+            (this.connection.phase === 'CONNECTED' || this.connection.phase === 'CONNECTING')
+          ) {
+            const msg = formatCoreExitError(earlySingBoxError, 'sing-box', code);
+            if (this.connection.phase === 'CONNECTED' && prefs.autoFailover && !this.intentionalStop) {
+              void this.triggerAutoFailover(server, msg, classifyError(msg, prefs.tun.enabled));
+            } else {
+              void this.handleConnectFailure(classifyError(msg, prefs.tun.enabled), msg);
+            }
+          }
+        });
+        return proc;
+      };
 
-      this.appendCoreLog('veyra', 'info', `Starting Xray-core (${xrayMode}) for ${server.name}`);
-      spawnedXray = spawn(xrayExe, ['run', '-c', xrayCfgPath], {
-        cwd: binDir,
-        windowsHide: true,
-        env: { ...process.env, XRAY_LOCATION_ASSET: binDir },
-      });
-      this.xrayProc = spawnedXray;
-
-      let resolveXrayClosed!: () => void;
-      xrayClosed = new Promise<void>((resolve) => {
-        resolveXrayClosed = resolve;
-      });
-      spawnedXray.stdout?.on('data', (d: Buffer) => {
-        const text = d.toString('utf-8');
-        earlyXrayError = appendCoreErrorSnippet(earlyXrayError, text, 'stdout');
-        this.appendCoreLog('xray', 'info', text);
-      });
-      spawnedXray.stderr?.on('data', (d: Buffer) => {
-        const text = d.toString('utf-8');
-        earlyXrayError = appendCoreErrorSnippet(earlyXrayError, text, 'stderr');
-        this.appendCoreLog('xray', 'error', text);
-      });
-      spawnedXray.on('exit', () => {
-        if (this.xrayProc === spawnedXray) {
-          this.xrayProc = null;
+      if (standaloneSingBox) {
+        const sbMode = prefs.tun.enabled ? 'tun' : 'proxy';
+        const launch = buildSingBoxStandaloneLaunch(server, prefs, binDir, runtimeDir, sbMode);
+        spawnedSingBox = spawnSingBoxProcess(launch, sbMode);
+        const sbAbort = () => this.singBoxProc !== spawnedSingBox || !this.isCurrentAttempt(attempt);
+        await Promise.all([
+          waitForTcpPort('127.0.0.1', prefs.inbounds.socksPort, 8000, sbAbort),
+          waitForTcpPort('127.0.0.1', prefs.inbounds.httpPort, 8000, sbAbort),
+          waitForTcpPort('127.0.0.1', prefs.inbounds.clashApiPort, 8000, sbAbort),
+        ]);
+        if (!this.isCurrentAttempt(attempt)) {
+          await this.cleanupAbortedAttempt(spawnedXray, spawnedSingBox);
+          return;
         }
-      });
-      spawnedXray.on('close', (code) => {
-        resolveXrayClosed();
-        if (this.xrayProc === spawnedXray) {
-          this.xrayProc = null;
-        }
-        if (
-          this.isCurrentAttempt(attempt) &&
-          (this.connection.phase === 'CONNECTED' || this.connection.phase === 'CONNECTING')
-        ) {
-          const msg = formatCoreExitError(earlyXrayError, 'Xray-core', code);
-          void this.handleConnectFailure(classifyError(msg), msg);
-        }
-      });
+      } else {
+        const xrayMode = !prefs.tun.enabled
+          ? 'proxy'
+          : prefs.tun.engine === 'xray'
+            ? 'xray-tun'
+            : 'tun-upstream';
 
-      const xrayPortAbort = () => this.xrayProc !== spawnedXray || !this.isCurrentAttempt(attempt);
-      await Promise.all([
-        waitForTcpPort('127.0.0.1', prefs.inbounds.socksPort, 8000, xrayPortAbort),
-        waitForTcpPort('127.0.0.1', prefs.inbounds.httpPort, 8000, xrayPortAbort),
-      ]);
-      if (!this.isCurrentAttempt(attempt)) {
-        await this.cleanupAbortedAttempt(spawnedXray, spawnedSingBox);
-        return;
+        const xrayCfg = buildXrayConfig(server, {
+          mode: xrayMode,
+          preferences: prefs,
+          geoDataAvailable: geoAvailable,
+        });
+        if (prefs.allowInsecureGlobal) {
+          this.appendCoreLog(
+            'veyra',
+            'warning',
+            'Xray-core 26+ removed allowInsecure; ignoring global Allow Insecure to prevent core crash (use pcs/vcn in share links for custom certificates).',
+          );
+        }
+        const xrayCfgPath = path.join(runtimeDir, 'xray-config.json');
+        fs.writeFileSync(xrayCfgPath, JSON.stringify(xrayCfg, null, 2), 'utf-8');
+
+        this.appendCoreLog('veyra', 'info', `Starting Xray-core (${xrayMode}) for ${server.name}`);
+        spawnedXray = spawn(xrayExe, ['run', '-c', xrayCfgPath], {
+          cwd: binDir,
+          windowsHide: true,
+          env: { ...process.env, XRAY_LOCATION_ASSET: binDir },
+        });
+        this.xrayProc = spawnedXray;
+
+        let resolveXrayClosed!: () => void;
+        xrayClosed = new Promise<void>((resolve) => {
+          resolveXrayClosed = resolve;
+        });
+        spawnedXray.stdout?.on('data', (d: Buffer) => {
+          const text = d.toString('utf-8');
+          earlyXrayError = appendCoreErrorSnippet(earlyXrayError, text, 'stdout');
+          this.appendCoreLog('xray', 'info', text);
+        });
+        spawnedXray.stderr?.on('data', (d: Buffer) => {
+          const text = d.toString('utf-8');
+          earlyXrayError = appendCoreErrorSnippet(earlyXrayError, text, 'stderr');
+          this.appendCoreLog('xray', 'error', text);
+        });
+        spawnedXray.on('exit', () => {
+          if (this.xrayProc === spawnedXray) this.xrayProc = null;
+        });
+        spawnedXray.on('close', (code) => {
+          resolveXrayClosed();
+          if (this.xrayProc === spawnedXray) this.xrayProc = null;
+          if (
+            this.isCurrentAttempt(attempt) &&
+            (this.connection.phase === 'CONNECTED' || this.connection.phase === 'CONNECTING')
+          ) {
+            const msg = formatCoreExitError(earlyXrayError, 'Xray-core', code);
+            if (this.connection.phase === 'CONNECTED' && prefs.autoFailover && !this.intentionalStop) {
+              void this.triggerAutoFailover(server, msg, classifyError(msg));
+            } else {
+              void this.handleConnectFailure(classifyError(msg), msg);
+            }
+          }
+        });
+
+        const xrayPortAbort = () => this.xrayProc !== spawnedXray || !this.isCurrentAttempt(attempt);
+        await Promise.all([
+          waitForTcpPort('127.0.0.1', prefs.inbounds.socksPort, 8000, xrayPortAbort),
+          waitForTcpPort('127.0.0.1', prefs.inbounds.httpPort, 8000, xrayPortAbort),
+        ]);
+        if (!this.isCurrentAttempt(attempt)) {
+          await this.cleanupAbortedAttempt(spawnedXray, spawnedSingBox);
+          return;
+        }
+
+        if (prefs.tun.enabled && prefs.tun.engine === 'sing-box') {
+          if (!fs.existsSync(singBoxExe)) {
+            throw new Error(
+              'sing-box.exe not found in bin directory. Download cores or place sing-box.exe in resources/bin.',
+            );
+          }
+          const launch = buildSingBoxLaunch(prefs, binDir, runtimeDir, server.host);
+          spawnedSingBox = spawnSingBoxProcess(launch, `TUN ${prefs.tun.stack}`);
+          await waitForTcpPort(
+            '127.0.0.1',
+            prefs.inbounds.clashApiPort,
+            8000,
+            () =>
+              this.singBoxProc !== spawnedSingBox ||
+              this.xrayProc !== spawnedXray ||
+              !this.isCurrentAttempt(attempt),
+          );
+          if (!this.isCurrentAttempt(attempt)) {
+            await this.cleanupAbortedAttempt(spawnedXray, spawnedSingBox);
+            return;
+          }
+        }
       }
 
       let tunActive = false;
@@ -473,75 +585,7 @@ export class CoreManager extends EventEmitter {
             return;
           }
         }
-
-        if (prefs.tun.engine === 'sing-box') {
-          const singBoxExe = path.join(binDir, 'sing-box.exe');
-          if (!fs.existsSync(singBoxExe)) {
-            throw new Error(
-              'sing-box.exe not found in bin directory. Download cores or place sing-box.exe in resources/bin.',
-            );
-          }
-          const launch = buildSingBoxLaunch(prefs, binDir, runtimeDir, server.host);
-          fs.writeFileSync(launch.configPath, JSON.stringify(launch.config, null, 2), 'utf-8');
-          this.appendCoreLog('veyra', 'info', `Starting sing-box TUN (${prefs.tun.stack}) for ${server.name}`);
-          spawnedSingBox = spawn(launch.exe, launch.args, {
-            cwd: binDir,
-            windowsHide: true,
-            env: launch.env,
-          });
-          this.singBoxProc = spawnedSingBox;
-
-          let resolveSingBoxClosed!: () => void;
-          singBoxClosed = new Promise<void>((resolve) => {
-            resolveSingBoxClosed = resolve;
-          });
-          spawnedSingBox.stdout?.on('data', (d: Buffer) => {
-            const text = d.toString('utf-8');
-            earlySingBoxError = appendCoreErrorSnippet(earlySingBoxError, text, 'stdout');
-            this.appendCoreLog('sing-box', 'info', text);
-          });
-          spawnedSingBox.stderr?.on('data', (d: Buffer) => {
-            const text = d.toString('utf-8');
-            earlySingBoxError = appendCoreErrorSnippet(earlySingBoxError, text, 'stderr');
-            this.appendCoreLog('sing-box', 'error', text);
-          });
-          spawnedSingBox.on('exit', () => {
-            if (this.singBoxProc === spawnedSingBox) {
-              this.singBoxProc = null;
-            }
-          });
-          spawnedSingBox.on('close', (code) => {
-            resolveSingBoxClosed();
-            if (this.singBoxProc === spawnedSingBox) {
-              this.singBoxProc = null;
-            }
-            if (
-              this.isCurrentAttempt(attempt) &&
-              (this.connection.phase === 'CONNECTED' || this.connection.phase === 'CONNECTING')
-            ) {
-              const msg = formatCoreExitError(earlySingBoxError, 'sing-box', code);
-              void this.handleConnectFailure(classifyError(msg, true), msg);
-            }
-          });
-
-          await waitForTcpPort(
-            '127.0.0.1',
-            prefs.inbounds.clashApiPort,
-            8000,
-            () =>
-              this.singBoxProc !== spawnedSingBox ||
-              this.xrayProc !== spawnedXray ||
-              !this.isCurrentAttempt(attempt),
-          );
-          if (!this.isCurrentAttempt(attempt)) {
-            await this.cleanupAbortedAttempt(spawnedXray, spawnedSingBox);
-            return;
-          }
-          tunActive = true;
-        } else {
-          // xray-tun: Xray handles TUN directly.
-          tunActive = true;
-        }
+        tunActive = true;
       } else {
         const appliesProxy = prefs.systemProxyMode === 'pac' || prefs.systemProxyMode === 'set';
 
@@ -622,10 +666,15 @@ export class CoreManager extends EventEmitter {
         return;
       }
 
-      this.startXrayStatsPolling(xrayExe, binDir, prefs.inbounds.apiPort);
+      if (standaloneSingBox) {
+        this.startClashStatsPolling(prefs.inbounds.clashApiPort);
+      } else {
+        this.startXrayStatsPolling(xrayExe, binDir, prefs.inbounds.apiPort);
+      }
       const activeCore = deriveActiveCore({
         xrayRunning: this.xrayProc !== null,
         singBoxRunning: this.singBoxProc !== null,
+        standaloneSingBox,
       });
 
       this.clearWatchdog();
@@ -639,6 +688,7 @@ export class CoreManager extends EventEmitter {
         activeCore,
         errorMessage: null,
       });
+      this.startHealthMonitor(server, prefs.inbounds.httpPort, prefs.delayTestUrl);
     } catch (err) {
       if (spawnedSingBox && this.singBoxProc !== spawnedSingBox) {
         await Promise.race([singBoxClosed, new Promise<void>((r) => setTimeout(r, 500))]);
@@ -677,6 +727,9 @@ export class CoreManager extends EventEmitter {
 
   async disconnect(): Promise<void> {
     this.reconnectCancelled = true;
+    this.failoverInFlight = false;
+    this.recentlyFailedIds.clear();
+    this.failoverGuard.reset();
     await this.stopConnection();
   }
 
@@ -756,6 +809,10 @@ export class CoreManager extends EventEmitter {
       clearInterval(this.statsInterval);
       this.statsInterval = null;
     }
+    if (this.healthInterval) {
+      clearInterval(this.healthInterval);
+      this.healthInterval = null;
+    }
     if (this.clashStreamReq) {
       try {
         this.clashStreamReq.destroy();
@@ -829,6 +886,92 @@ export class CoreManager extends EventEmitter {
         },
       );
     }, 1200);
+  }
+
+  private startClashStatsPolling(clashApiPort: number): void {
+    if (this.statsInterval) {
+      clearInterval(this.statsInterval);
+      this.statsInterval = null;
+    }
+    this.statsInterval = setInterval(async () => {
+      if (!this.singBoxProc || this.connection.phase !== 'CONNECTED') return;
+      try {
+        const snap = await fetchClashConnections(clashApiPort, 1500);
+        const now = Date.now();
+        const dtSec = Math.max(0.5, (now - this.lastStatsAt) / 1000);
+        this.lastStatsAt = now;
+        const dUp = Math.max(0, snap.uploadTotal - this.prevUpBytes);
+        const dDown = Math.max(0, snap.downloadTotal - this.prevDownBytes);
+        this.prevUpBytes = snap.uploadTotal;
+        this.prevDownBytes = snap.downloadTotal;
+        this.updateConnection({
+          uploadBytesPerSecond: Math.round(dUp / dtSec),
+          downloadBytesPerSecond: Math.round(dDown / dtSec),
+          sessionBytes: snap.uploadTotal + snap.downloadTotal,
+        });
+      } catch {
+        // ignore transient polling failure
+      }
+    }, 1200);
+  }
+
+  private startHealthMonitor(server: Server, httpPort: number, delayTestUrl: string): void {
+    if (this.healthInterval) {
+      clearInterval(this.healthInterval);
+      this.healthInterval = null;
+    }
+    this.healthInterval = setInterval(async () => {
+      if (this.connection.phase !== 'CONNECTED' || this.intentionalStop || this.failoverInFlight) return;
+      const prefs = this.store.getPreferences();
+      if (!prefs.autoFailover || this.store.getServers().length <= 1) return;
+      const ms = await probeHttpThroughProxy(httpPort, delayTestUrl, 6000);
+      if (this.connection.phase !== 'CONNECTED' || this.intentionalStop) return;
+      if (ms !== null) {
+        this.failoverGuard.recordSuccess();
+        return;
+      }
+      this.failoverGuard.recordFailure();
+      if (this.failoverGuard.canSwitch()) {
+        void this.triggerAutoFailover(server, 'Health check timed out twice');
+      }
+    }, 25000);
+    this.healthInterval.unref();
+  }
+
+  private async triggerAutoFailover(
+    failedServer: Server,
+    reason: string,
+    fallbackCategory?: VpnErrorCategory,
+  ): Promise<void> {
+    if (this.failoverInFlight || this.intentionalStop) return;
+    this.failoverInFlight = true;
+    try {
+      this.recentlyFailedIds.add(failedServer.id);
+      this.store.setServers(
+        this.store.getServers().map((s) => (s.id === failedServer.id ? { ...s, isHealthy: false } : s)),
+      );
+      const next = pickNextFailoverServer(this.store.getServers(), failedServer.id, this.recentlyFailedIds);
+      if (!next) {
+        if (fallbackCategory) {
+          await this.handleConnectFailure(fallbackCategory, reason);
+        } else {
+          this.appendCoreLog('veyra', 'warning', `Auto-failover skipped: no healthy alternate server available (${reason}).`);
+          this.failoverGuard.markSwitched();
+        }
+        return;
+      }
+      this.failoverGuard.markSwitched();
+      if (this.store.getData().activeServerId === failedServer.id) {
+        this.store.setSelection(next.id);
+      }
+      this.addEventLog('FAILOVER_SWITCHED', next.name, `From ${failedServer.name}`);
+      this.appendCoreLog('veyra', 'warning', `Auto-failover switching from ${failedServer.name} to ${next.name} (${reason})`);
+      await this.stopConnection();
+      this.intentionalStop = false;
+      await this.connect(next, { isFailover: true });
+    } finally {
+      this.failoverInFlight = false;
+    }
   }
 }
 

@@ -117,5 +117,11 @@ describe('portCheck', () => {
       tun: { ...DEFAULT_PREFERENCES.tun, enabled: true, engine: 'xray' },
     });
     expect(xrayTunChecks.map((c) => c.label)).toEqual(['SOCKS', 'HTTP', 'Xray API']);
+
+    const standaloneChecks = buildInboundPortChecks(
+      { ...DEFAULT_PREFERENCES, tun: { ...DEFAULT_PREFERENCES.tun, enabled: false } },
+      { standaloneSingBox: true },
+    );
+    expect(standaloneChecks.map((c) => c.label)).toEqual(['SOCKS', 'HTTP', 'Clash API']);
   });
 });

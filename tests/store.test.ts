@@ -105,4 +105,37 @@ describe('VeyraStore', () => {
     expect(servers[1].countryCode).toBe('SE');
     expect(fs.readFileSync(storePath, 'utf-8')).toBe(rawPayload);
   });
+
+  it('repairs stale TUIC Xray-core unsupportedReason on load without altering healthy fields', () => {
+    const storePath = path.join(dir, 'veyra-store.json');
+    fs.writeFileSync(
+      storePath,
+      JSON.stringify({
+        version: 1,
+        servers: [
+          {
+            id: 'srv-tuic',
+            name: 'TUIC-FI',
+            countryCode: 'FI',
+            city: '',
+            protocol: 'TUIC',
+            latencyMs: null,
+            isHealthy: false,
+            rawLink: 'tuic://11111111-1111-4111-8111-111111111111:pw@fi.example.net:443#TUIC-FI',
+            host: 'fi.example.net',
+            port: 443,
+            unsupportedReason: 'TUIC is not supported by Xray-core.',
+            origin: 'MANUAL',
+          },
+        ],
+        subscriptions: [],
+      }),
+      'utf-8',
+    );
+
+    const store = new VeyraStore(dir);
+    const tuic = store.getServers()[0];
+    expect(tuic.unsupportedReason).toBeNull();
+    expect(tuic.isHealthy).toBe(true);
+  });
 });

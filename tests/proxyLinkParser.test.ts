@@ -166,7 +166,7 @@ Endpoint = 203.0.113.10:51820
     expect(vmessUri?.allowInsecure).toBe(true);
   });
 
-  it('includes wireguard, socks5, socks, and tuic in SubscriptionDecoder', () => {
+  it('includes wireguard, socks5, socks, and tuic in SubscriptionDecoder and parses TUIC natively', () => {
     const raw = [
       'wireguard://198.51.100.1:51820?privateKey=a=&publicKey=b=#WG',
       'socks5://user:pass@127.0.0.1:1080#S5',
@@ -175,5 +175,23 @@ Endpoint = 203.0.113.10:51820
     ].join('\n');
     const links = SubscriptionDecoder.links(ProxyLinkParser.encodeBase64(raw));
     expect(links).toHaveLength(4);
+
+    const parsed = ProxyLinkParser.parse(
+      'tuic://11111111-1111-4111-8111-111111111111:pw+123@tuic.example.net:443?congestion_control=cubic&udp_relay_mode=quic&sni=sni.example.net&alpn=h3&allow_insecure=1&zero_rtt_handshake=1#TUIC-Node',
+    );
+    expect(parsed).not.toBeNull();
+    expect(parsed?.protocol).toBe('TUIC');
+    expect(parsed?.credential).toBe('11111111-1111-4111-8111-111111111111');
+    expect(parsed?.tuicPassword).toBe('pw+123');
+    expect(parsed?.congestionControl).toBe('cubic');
+    expect(parsed?.udpRelayMode).toBe('quic');
+    expect(parsed?.sni).toBe('sni.example.net');
+    expect(parsed?.alpn).toBe('h3');
+    expect(parsed?.allowInsecure).toBe(true);
+    expect(parsed?.zeroRtt).toBe(true);
+    expect(parsed?.unsupportedReason).toBeNull();
+    const srv = ProxyLinkParser.toServer(parsed!);
+    expect(srv.unsupportedReason).toBeNull();
+    expect(srv.isHealthy).toBe(true);
   });
 });

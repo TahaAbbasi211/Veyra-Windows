@@ -9,6 +9,7 @@ import {
   Clock,
   Copy,
   Gauge,
+  Globe,
   MapPin,
   Shield,
   ShieldAlert,
@@ -18,6 +19,7 @@ import {
   bestServer,
   subscriptionStats,
   type AppStateSnapshot,
+  type ExitIpInfo,
   type SystemProxyMode,
 } from '@shared/types';
 import { CountryDetect } from '@shared/countryDetect';
@@ -74,6 +76,9 @@ export function HomePage({
     return servers.find((s) => s.id === selectedServerId) ?? bestServer(servers);
   }, [connection.phase, connection.server, isAutoSelect, selectedServerId, servers]);
 
+  const [checkingIp, setCheckingIp] = useState(false);
+  const [exitIpInfo, setExitIpInfo] = useState<ExitIpInfo | null>(null);
+
   const usableCount = useMemo(() => servers.filter((s) => !s.unsupportedReason).length, [servers]);
 
   const [nowMillis, setNowMillis] = useState(() => Date.now());
@@ -116,11 +121,18 @@ export function HomePage({
   const countryInfo = activeServer
     ? (CountryDetect.byCode(activeServer.countryCode) ?? CountryDetect.fromServerName(activeServer.name))
     : null;
-  const routeFrom = countryInfo?.name ?? activeServer?.name ?? '—';
-  const routeTo = isAutoSelect && !connected ? t('homeRouteAutoLabel') : countryInfo?.name ?? '—';
+  const routeFrom = t('homeRouteLocal');
+  const targetLabel = countryInfo?.name ?? activeServer?.name ?? '—';
+  const routeTo =
+    isAutoSelect && !connected ? `${t('homeRouteAutoLabel')} (${targetLabel})` : targetLabel;
   const routeText = t('homeRoutePair', routeFrom, routeTo);
 
-  const primarySub = subscriptions[0] ?? null;
+  const primarySub =
+    (activeServer?.subscriptionId
+      ? subscriptions.find((s) => s.id === activeServer.subscriptionId)
+      : null) ??
+    subscriptions[0] ??
+    null;
   const traffic = primarySub?.info ?? null;
   const trafficStats = subscriptionStats(traffic);
 
@@ -276,9 +288,15 @@ export function HomePage({
               {t('winQuickControls')}
             </span>
             {connection.tunActive ? (
-              <StatusPill text={`${t('tunActiveBadge')} (${preferences.tun.engine})`} color="var(--success)" />
+              <StatusPill
+                text={`${t('tunActiveBadge')} (${connection.activeCore === 'sing-box' ? 'sing-box' : preferences.tun.engine})`}
+                color="var(--success)"
+              />
             ) : connection.systemProxyActive ? (
-              <StatusPill text={`Proxy :${preferences.inbounds.httpPort}`} color="var(--accent-idle)" />
+              <StatusPill
+                text={`${connection.activeCore === 'sing-box' ? 'sing-box ' : ''}Proxy :${preferences.inbounds.httpPort}`}
+                color="var(--accent-idle)"
+              />
             ) : null}
           </div>
 
@@ -499,12 +517,60 @@ export function HomePage({
                 <span style={{ color: 'var(--text-secondary)' }}>{t('homeIpUnknown')}</span>
               )}
             </div>
-            <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--text-muted)' }}>
-              {usableCount === 1
-                ? t('homeServersReadyOne', formatNumber(usableCount, persianDigits))
-                : t('homeServersReadyMany', formatNumber(usableCount, persianDigits))}
-            </span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <button
+                type="button"
+                className="neu-soft-btn"
+                style={{ minHeight: 30, padding: '3px 10px', fontSize: 11.5 }}
+                disabled={checkingIp}
+                onClick={async () => {
+                  setCheckingIp(true);
+                  try {
+                    const info = await window.veyra.checkExitIp();
+                    setExitIpInfo(info);
+                  } catch (err) {
+                    onNotify(err instanceof Error ? err.message : String(err));
+                  } finally {
+                    setCheckingIp(false);
+                  }
+                }}
+              >
+                <Globe size={13} className={checkingIp ? 'spin-anim' : ''} />
+                {checkingIp ? t('homeCheckingIp') : t('homeCheckExitIp')}
+              </button>
+              <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--text-muted)' }}>
+                {usableCount === 1
+                  ? t('homeServersReadyOne', formatNumber(usableCount, persianDigits))
+                  : t('homeServersReadyMany', formatNumber(usableCount, persianDigits))}
+              </span>
+            </div>
           </div>
+
+          {exitIpInfo && (
+            <div
+              className="neu-inset-sm selectable-text"
+              style={{
+                marginTop: 10,
+                padding: '8px 12px',
+                display: 'flex',
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+                fontSize: 12,
+              }}
+            >
+              <span>
+                <strong>{exitIpInfo.ip}</strong> · {exitIpInfo.countryName}
+                {exitIpInfo.city ? `, ${exitIpInfo.city}` : ''}
+                {exitIpInfo.org ? ` (${exitIpInfo.org})` : ''}
+              </span>
+              <StatusPill
+                text={exitIpInfo.viaProxy ? 'Via Proxy' : 'Direct'}
+                color={exitIpInfo.viaProxy ? 'var(--success)' : 'var(--warning)'}
+              />
+            </div>
+          )}
         </VeyraCard>
 
         <div className="metric-row">

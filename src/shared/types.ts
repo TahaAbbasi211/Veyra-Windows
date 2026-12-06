@@ -19,6 +19,8 @@ export interface Server {
   protocol: ProxyProtocol;
   latencyMs: number | null;
   realDelayMs?: number | null;
+  speedMbps?: number | null;
+  pinned?: boolean;
   isHealthy: boolean;
   rawLink: string;
   host: string;
@@ -64,7 +66,7 @@ export interface VpnConnection {
   sessionBytes: number;
   tunActive: boolean;
   systemProxyActive: boolean;
-  activeCore: 'xray' | 'sing-box+xray' | null;
+  activeCore: 'xray' | 'sing-box' | 'sing-box+xray' | null;
   errorMessage: string | null;
   errorCategory: VpnErrorCategory;
 }
@@ -108,6 +110,58 @@ export interface FragmentSettings {
   interval: string;
 }
 
+export interface NoiseSettings {
+  enabled: boolean;
+  type: 'rand' | 'str' | 'base64';
+  packet: string;
+  delay: string;
+}
+
+export interface ActiveConnectionInfo {
+  id: string;
+  host: string;
+  destinationIp: string;
+  destinationPort: string;
+  network: string;
+  process: string;
+  chains: string[];
+  rule: string;
+  uploadBytes: number;
+  downloadBytes: number;
+  start: string;
+}
+
+export interface ExitIpInfo {
+  ip: string;
+  countryCode: string;
+  countryName: string;
+  city?: string | null;
+  org?: string | null;
+  viaProxy: boolean;
+}
+
+export interface AppUpdateInfo {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  releaseUrl: string;
+  assetName: string | null;
+  assetUrl: string | null;
+  sumsUrl: string | null;
+  notes: string;
+  prerelease: boolean;
+}
+
+export interface AppUpdateProgress {
+  stage: string;
+  percent: number;
+  done: boolean;
+  filePath?: string;
+  error?: string;
+}
+
+export type BackupImportMode = 'merge' | 'replace';
+
 export interface MuxSettings {
   enabled: boolean;
   concurrency: number;
@@ -142,11 +196,16 @@ export interface AppPreferences {
   blockAds: boolean;
   routingRules: RoutingRule[];
   fragment: FragmentSettings;
+  noise: NoiseSettings;
   mux: MuxSettings;
   sniffingEnabled: boolean;
   allowInsecureGlobal: boolean;
   defaultFingerprint: string;
   delayTestUrl: string;
+  speedTestUrl: string;
+  autoFailover: boolean;
+  subscriptionAutoRefreshHours: number;
+  autoRefreshOnStartup: boolean;
   inbounds: InboundSettings;
   startWithWindows: boolean;
   startMinimized: boolean;
@@ -161,6 +220,7 @@ export type LogEvent =
   | 'DISCONNECTED'
   | 'SERVER_SELECTED'
   | 'AUTO_SELECTED'
+  | 'FAILOVER_SWITCHED'
   | 'LATENCY_TESTED'
   | 'TUN_TOGGLED'
   | 'SYSTEM_PROXY_UPDATED';
@@ -265,6 +325,12 @@ export const DEFAULT_PREFERENCES: AppPreferences = {
     length: '10-20',
     interval: '10-20',
   },
+  noise: {
+    enabled: false,
+    type: 'rand',
+    packet: '10-20',
+    delay: '10-16',
+  },
   mux: {
     enabled: false,
     concurrency: 8,
@@ -273,6 +339,10 @@ export const DEFAULT_PREFERENCES: AppPreferences = {
   allowInsecureGlobal: false,
   defaultFingerprint: 'chrome',
   delayTestUrl: 'https://www.gstatic.com/generate_204',
+  speedTestUrl: 'https://speed.cloudflare.com/__down?bytes=5000000',
+  autoFailover: true,
+  subscriptionAutoRefreshHours: 12,
+  autoRefreshOnStartup: false,
   inbounds: {
     socksPort: 20808,
     httpPort: 20809,

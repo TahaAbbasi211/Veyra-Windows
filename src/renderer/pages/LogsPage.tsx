@@ -1,7 +1,7 @@
-import React, { useMemo, useState } from 'react';
-import { Copy, Pause, Play, Shield, Trash2 } from 'lucide-react';
-import { formatTimeShort } from '@shared/formatters';
-import type { AppStateSnapshot, CoreLogLine } from '@shared/types';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Activity, Copy, Pause, Play, Shield, Trash2, X } from 'lucide-react';
+import { formatDataSize, formatTimeShort } from '@shared/formatters';
+import type { ActiveConnectionInfo, AppStateSnapshot, CoreLogLine } from '@shared/types';
 import { useI18n } from '../i18n';
 import {
   EmptyState,
@@ -20,12 +20,50 @@ export function LogsPage({
   coreLogs: CoreLogLine[];
   onNotify: (msg: string) => void;
 }) {
-  const { t, persianDigits } = useI18n();
-  const [tab, setTab] = useState<'events' | 'console'>('events');
+  const { t, persianDigits, units } = useI18n();
+  const [tab, setTab] = useState<'events' | 'console' | 'connections'>('events');
   const [search, setSearch] = useState('');
   const [levelFilter, setLevelFilter] = useState<'all' | 'warning' | 'error'>('all');
   const [paused, setPaused] = useState(false);
   const [frozenLogs, setFrozenLogs] = useState<CoreLogLine[] | null>(null);
+  const [connAvail, setConnAvail] = useState(false);
+  const [activeConns, setActiveConns] = useState<ActiveConnectionInfo[]>([]);
+
+  useEffect(() => {
+    if (tab !== 'connections') return;
+    let active = true;
+    const poll = async () => {
+      if (paused) return;
+      try {
+        const res = await window.veyra.getActiveConnections();
+        if (!active) return;
+        setConnAvail(res.available);
+        setActiveConns(res.connections);
+      } catch {
+        if (!active) return;
+        setConnAvail(false);
+        setActiveConns([]);
+      }
+    };
+    void poll();
+    const id = setInterval(() => void poll(), 1500);
+    return () => {
+      active = false;
+      clearInterval(id);
+    };
+  }, [tab, paused]);
+
+  const visibleConns = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return activeConns.filter(
+      (c) =>
+        !q ||
+        c.host.toLowerCase().includes(q) ||
+        c.process.toLowerCase().includes(q) ||
+        c.chains.join(' ').toLowerCase().includes(q) ||
+        c.rule.toLowerCase().includes(q),
+    );
+  }, [activeConns, search]);
 
   const visibleConsole = useMemo(() => {
     const sourceLogs = paused && frozenLogs ? frozenLogs : coreLogs;
@@ -58,6 +96,13 @@ export function LogsPage({
             className={`segmented-btn ${tab === 'console' ? 'is-active' : ''}`}
           >
             {t('logsTabConsole')}
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('connections')}
+            className={`segmented-btn ${tab === 'connections' ? 'is-active' : ''}`}
+          >
+            {t('logsTabConnections')}
           </button>
         </div>
       </div>
@@ -122,7 +167,7 @@ export function LogsPage({
             </div>
           )}
         </VeyraCard>
-      ) : (
+      ) : tab === 'console' ? (
         <VeyraCard>
           <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10, marginBottom: 12 }}>
             <div style={{ flex: 1, minWidth: 220 }}>
@@ -218,6 +263,96 @@ export function LogsPage({
                     [{line.source}]
                   </span>
                   <span style={{ color: 'var(--text-primary)', wordBreak: 'break-word' }}>{line.message}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </VeyraCard>
+      ) : (
+        <VeyraCard>
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10, marginBottom: 12 }}>
+            <div style={{ flex: 1, minWidth: 220 }}>
+              <SearchField value={search} onChange={setSearch} placeholder="Filter host, process, rule…" />
+            </div>
+            <button
+              type="button"
+              className="neu-soft-btn"
+              onClick={() => setPaused((p) => !p)}
+            >
+              {paused ? <Play size={14} /> : <Pause size={14} />}
+              {paused ? t('logsResume') : t('logsPause')}
+            </button>
+            <button
+              type="button"
+              className="neu-soft-btn is-danger"
+              disabled={!connAvail || activeConns.length === 0}
+              onClick={async () => {
+                await window.veyra.closeAllConnections();
+                setActiveConns([]);
+              }}
+            >
+              <Trash2 size={14} />
+              {t('logsCloseAllConns')}
+            </button>
+          </div>
+
+          {!connAvail ? (
+            <EmptyState
+              icon={<Activity size={24} />}
+              title={t('logsTabConnections')}
+              subtitle={t('logsConnsUnavailable')}
+            />
+          ) : visibleConns.length === 0 ? (
+            <EmptyState
+              icon={<Activity size={24} />}
+              title={t('logsConnsEmpty')}
+              subtitle={t('logsPrivacy')}
+            />
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxHeight: 460, overflowY: 'auto' }}>
+              {visibleConns.map((c) => (
+                <div
+                  key={c.id}
+                  className="neu-inset-sm"
+                  style={{
+                    padding: '10px 14px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 12,
+                  }}
+                >
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      <StatusPill
+                        text={c.chains[c.chains.length - 1] || c.network.toUpperCase()}
+                        color="var(--accent-idle)"
+                      />
+                      <span style={{ fontSize: 13, fontWeight: 600, wordBreak: 'break-all' }}>
+                        {c.host}:{c.destinationPort}
+                      </span>
+                      {c.process && (
+                        <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>({c.process})</span>
+                      )}
+                    </div>
+                    <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 4 }}>
+                      ↓ {formatDataSize(c.downloadBytes, persianDigits, units)} · ↑{' '}
+                      {formatDataSize(c.uploadBytes, persianDigits, units)}
+                      {c.rule ? ` · Rule: ${c.rule}` : ''}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="neu-soft-btn is-danger"
+                    title={t('logsCloseConn')}
+                    style={{ minHeight: 30, padding: '4px 8px' }}
+                    onClick={async () => {
+                      await window.veyra.closeConnection(c.id);
+                      setActiveConns((prev) => prev.filter((item) => item.id !== c.id));
+                    }}
+                  >
+                    <X size={13} />
+                  </button>
                 </div>
               ))}
             </div>

@@ -14,7 +14,8 @@ describe('deriveActiveCore', () => {
     expect(deriveActiveCore({ xrayRunning: false, singBoxRunning: false })).toBeNull();
   });
 
-  it('does not report sing-box alone as a full stack', () => {
+  it('does not report sing-box alone unless standaloneSingBox is true', () => {
     expect(deriveActiveCore({ xrayRunning: false, singBoxRunning: true })).toBeNull();
+    expect(deriveActiveCore({ xrayRunning: false, singBoxRunning: true, standaloneSingBox: true })).toBe('sing-box');
   });
 });
